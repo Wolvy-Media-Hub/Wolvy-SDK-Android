@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import net.wolvy.player.internal.Limits
 import net.wolvy.player.internal.OfflineMedia
 import net.wolvy.player.internal.OfflinePlay
 import net.wolvy.player.internal.OfflineRecord
@@ -33,15 +34,14 @@ import net.wolvy.player.internal.PlaybackFetcher
 import net.wolvy.player.internal.Scrub
 import net.wolvy.player.internal.ScrubbedCause
 import net.wolvy.player.internal.TokenClaims
+import net.wolvy.player.internal.TokenProviders
 import net.wolvy.player.internal.WidevineLevel
-import net.wolvy.player.internal.WolvyHttp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -50,8 +50,9 @@ import java.util.concurrent.Executors
 
 /**
  * Offline downloads: a viewer downloads a video in your app and watches it without a connection
- * until its licence ends. The video stays encrypted in the app's private storage, plays only on
- * this phone, and [WolvyPlayer.load] plays the local copy by itself.
+ * until its licence ends. The video stays encrypted in the app's private storage (not in backups),
+ * plays only on this phone and only for the viewer it was downloaded for, and [WolvyPlayer.load]
+ * plays the local copy by itself. Call [removeAll] when the viewer signs out.
  *
  * Wolvy decides, never the app: the account turns offline on (dashboard), the viewer token must
  * allow it (`allow_download` on `POST /v1/videos/{id}/playback-tokens`), only apps that pass app
@@ -122,8 +123,8 @@ public class WolvyDownloads private constructor(context: Context) {
     private val listeners = CopyOnWriteArrayList<WolvyDownloadListener>()
     /** Downloads still asking Wolvy and fetching the licence: not in the store yet. */
     private val preparing = ConcurrentHashMap<String, WolvyDownload>()
-    /** The token providers of the videos downloaded in this run. */
-    private val providers = ConcurrentHashMap<String, ViewerTokenProvider>()
+    /** The token providers: of the videos downloaded in this run, and [tokenProvider]. */
+    private val providers = TokenProviders()
     /** Downloads whose CDN token was refreshed after a refusal, so it happens once per failure. */
     private val cdnRefreshed = ConcurrentHashMap.newKeySet<String>()
     private val renewLock = Any()
@@ -138,14 +139,19 @@ public class WolvyDownloads private constructor(context: Context) {
      * download has expired. Without it, a licence is renewed only while that token is valid or
      * when the video is played with a token that allows downloads.
      */
-    @Volatile
-    public var tokenProvider: ViewerTokenProvider? = null
+    public var tokenProvider: ViewerTokenProvider?
+        get() = providers.global
+        set(value) { providers.global = value }
 
-    /** The SDK's install id (header X-Wolvy-Device): the device a download belongs to. New on reinstall. */
-    internal val deviceId: String = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).let { prefs ->
-        prefs.getString("device_id", null) ?: ByteArray(16).also { SecureRandom().nextBytes(it) }
-            .joinToString("") { "%02x".format(it) }
-            .also { prefs.edit().putString("device_id", it).apply() }
+    /**
+     * Forgets every token provider: the ones given with [download] (per video) and
+     * [tokenProvider]. Call it when the code that registered the providers goes away (for
+     * example when a Flutter engine detaches or a React Native bundle reloads), so a provider
+     * that can no longer answer is never asked again. Downloads stay; their renewals use the
+     * token kept with each download until providers are given again.
+     */
+    public fun clearTokenProviders() {
+        providers.clear()
     }
 
     private val manager: DownloadManager get() = media.downloadManager
@@ -155,6 +161,8 @@ public class WolvyDownloads private constructor(context: Context) {
     // ---- start -----------------------------------------------------------------------------
 
     private fun start() {
+        // The random install id of pre-release builds: the device is now its device key.
+        background { app.deleteSharedPreferences(PREFS) }
         manager.addListener(managerListener)
         for (r in store.downloads()) {
             if (r.active) cdnHeaders(r)
@@ -196,18 +204,20 @@ public class WolvyDownloads private constructor(context: Context) {
         check(serviceDeclared()) {
             "Declare net.wolvy.player.WolvyDownloadService in AndroidManifest.xml to download (see WolvyDownloadService)."
         }
-        video.tokenProvider?.let { providers[video.videoId] = it }
+        video.tokenProvider?.let { providers.put(video.videoId, it) }
         if (preparing.containsKey(video.videoId)) return
         val existing = store.get(video.videoId)
-        if (existing != null && existing.active && existing.accountId == video.accountId) {
-            io.execute { continueDownload(existing, video) }
+        // Continued only for the same viewer; another viewer's download of this video is replaced.
+        if (existing != null && existing.active && existing.accountId == video.accountId &&
+            OfflineRules.sameViewer(video.viewerToken, existing.viewerId)) {
+            background(video.videoId) { continueDownload(existing, video) }
             return
         }
         if (existing != null) forget(existing)
         val queued = WolvyDownload(video.videoId, video.accountId, null, DownloadState.QUEUED, 0f, 0, null, null)
         preparing[video.videoId] = queued
         emitState(queued)
-        io.execute { prepare(video, maxHeight) }
+        background(video.videoId) { prepare(video, maxHeight) }
     }
 
     /** Pauses one download; [resume] continues it. */
@@ -231,20 +241,27 @@ public class WolvyDownloads private constructor(context: Context) {
         preparing.remove(videoId)
         providers.remove(videoId)
         removeMedia(videoId)
-        io.execute {
-            val r = store.get(videoId)
-            if (r != null) {
-                r.keySetId?.let { media.removeLicence(it) }
-                media.deleteCaptions(videoId)
-                media.clearCdnHeaders(r.accountId, videoId)
-                store.markDeleted(videoId)
+        background {
+            // After a renewal that is running, never in the middle of it: its new licence is
+            // then on the record and removed here.
+            synchronized(renewLock) {
+                val r = store.get(videoId)
+                if (r != null) {
+                    r.keySetId?.let { media.removeLicence(it) }
+                    media.deleteCaptions(videoId)
+                    media.clearCdnHeaders(r.accountId, videoId)
+                    store.markDeleted(videoId)
+                }
             }
             main.post { listeners.forEach { l -> safe { l.onDownloadRemoved(videoId) } } }
             sync()
         }
     }
 
-    /** [remove] for every download. */
+    /**
+     * [remove] for every download. Call it when the viewer signs out of your app: a download
+     * plays only for the viewer it was made for, and this also frees their device on Wolvy.
+     */
     public fun removeAll() {
         (store.downloads().map { it.videoId } + preparing.keys).distinct().forEach { remove(it) }
     }
@@ -265,7 +282,7 @@ public class WolvyDownloads private constructor(context: Context) {
      * network comes back and after each play; call it when the app comes to the front if you like.
      */
     public fun sync() {
-        io.execute { maintainNow() }
+        background { maintainNow() }
     }
 
     public fun addListener(listener: WolvyDownloadListener) { listeners.addIfAbsent(listener) }
@@ -275,12 +292,17 @@ public class WolvyDownloads private constructor(context: Context) {
 
     private class Asked(val video: WolvyVideo, val data: PlaybackData, val grant: PlaybackData.OfflineGrant)
 
-    /** `app_render_video` with a purpose, refreshing the viewer token as streaming does. */
-    private fun ask(video: WolvyVideo, ask: AppRenderVideoSource.OfflineAsk): Asked {
+    /**
+     * `app_render_video` with a purpose, refreshing the viewer token as streaming does. For an
+     * existing download, [viewerId] is its viewer: a refreshed token must be for them.
+     */
+    private fun ask(video: WolvyVideo, ask: AppRenderVideoSource.OfflineAsk, viewerId: String? = null): Asked {
         // A refreshed token must still allow downloads: a renewal with one that doesn't would
-        // make Wolvy revoke the download.
-        val provider = (video.tokenProvider ?: providers[video.videoId] ?: tokenProvider)?.let { p ->
-            ViewerTokenProvider { v -> p.fetchViewerToken(v)?.takeIf { TokenClaims.allowsDownload(it) } }
+        // make Wolvy revoke the download. Nor may it be another viewer's.
+        val provider = providers.pick(video.videoId, video.tokenProvider)?.let { p ->
+            ViewerTokenProvider { v ->
+                p.fetchViewerToken(v)?.takeIf { TokenClaims.allowsDownload(it) && (viewerId == null || OfflineRules.sameViewer(it, viewerId)) }
+            }
         }
         val v = WolvyVideo(video.videoId, video.accountId, video.viewerToken, provider)
         val r = PlaybackFetcher(PlaybackSource { vv, _ -> source.fetchOffline(vv, ask) }).fetch(v, null, now())
@@ -293,7 +315,7 @@ public class WolvyDownloads private constructor(context: Context) {
         var granted: Asked? = null
         try {
             val cap = OfflineRules.heightCap(maxHeight, softwareDrm)
-            var asked = ask(video, AppRenderVideoSource.OfflineAsk("download", deviceId, cap, null))
+            var asked = ask(video, AppRenderVideoSource.OfflineAsk("download", cap, null))
             granted = asked
             val manifestUri = OfflineMedia.manifestUri(asked.data.serverId, video.accountId, video.videoId)
             val net = media.network(asked.data.cdnHeaders)
@@ -315,7 +337,7 @@ public class WolvyDownloads private constructor(context: Context) {
             // The licence holds one tier's key: when the rendition is in another tier than asked
             // (a video without 720p, say), ask again for its height. The first row is replaced.
             if (OfflineRules.tier(height) != asked.grant.tier) {
-                asked = ask(asked.video, AppRenderVideoSource.OfflineAsk("download", deviceId, height, null))
+                asked = ask(asked.video, AppRenderVideoSource.OfflineAsk("download", height, null))
                 granted = asked
             }
             // Software DRM gets nothing unless the account allows it: don't spend a licence on it.
@@ -380,7 +402,8 @@ public class WolvyDownloads private constructor(context: Context) {
                 addToService(request)
                 emitState(record)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (!Limits.survivable(e)) throw e
             val error = toError(e)
             Log.w(TAG, "download ${video.videoId}: $error")
             // Wolvy holds a slot for the row it opened: tell it the download is gone.
@@ -407,7 +430,7 @@ public class WolvyDownloads private constructor(context: Context) {
     )
 
     private fun licence(data: PlaybackData, format: Format): ByteArray = try {
-        media.downloadLicence(data.licenceUrl, data.licenceHeaders, format)
+        media.downloadLicence(data.licenceUrl, data.licenceHeaders, data.licenceSigner, format)
     } catch (e: Exception) {
         val http = generateSequence(e as Throwable) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         val offline = http == null && generateSequence(e as Throwable) { it.cause }.any { it is IOException }
@@ -457,7 +480,7 @@ public class WolvyDownloads private constructor(context: Context) {
                 return
             }
             try {
-                val a = ask(WolvyVideo(r.videoId, r.accountId, token), AppRenderVideoSource.OfflineAsk("download", deviceId, null, r.downloadId))
+                val a = ask(WolvyVideo(r.videoId, r.accountId, token), AppRenderVideoSource.OfflineAsk("download", null, r.downloadId), r.viewerId)
                 store.update(r) {
                     it.cdnToken = a.data.cdnToken
                     it.cdnExp = a.data.cdnExpires
@@ -465,8 +488,9 @@ public class WolvyDownloads private constructor(context: Context) {
                     it.viewerToken = a.video.viewerToken
                 }
                 cdnHeaders(r)
-            } catch (e: WolvyError) {
-                if (e.reason in GONE) revokeLocal(r, e) else emitFailed(r, e)
+            } catch (e: Exception) {
+                val error = toError(e)
+                if (error.reason in GONE) revokeLocal(r, error) else emitFailed(r, error)
                 return
             }
         }
@@ -501,16 +525,24 @@ public class WolvyDownloads private constructor(context: Context) {
         val token = pickToken(r, hint) ?: return Renewal.NO_TOKEN
         val init = media.drmInitData(r.drm) ?: return Renewal.FAILED
         try {
-            val a = ask(WolvyVideo(r.videoId, r.accountId, token), AppRenderVideoSource.OfflineAsk("renew", deviceId, null, r.downloadId))
+            val a = ask(WolvyVideo(r.videoId, r.accountId, token), AppRenderVideoSource.OfflineAsk("renew", null, r.downloadId), r.viewerId)
             val keySetId = licence(a.data, Format.Builder().setDrmInitData(init).build())
-            val old = r.keySetId
+            var old: ByteArray? = null
             val t = now()
-            store.update(r) {
+            val kept = store.updateIfActive(r) {
+                old = it.keySetId
                 it.keySetId = keySetId
                 it.licensedAt = t
                 it.seconds = a.grant.seconds
                 it.expiresAt = t + a.grant.seconds
                 it.viewerToken = a.video.viewerToken
+            }
+            if (!kept) {
+                // Removed or revoked while the licence was fetched: the new licence must not stay
+                // on the phone, nor be played.
+                media.removeLicence(keySetId)
+                Log.i(TAG, "download $videoId: removed during its renewal")
+                return Renewal.REVOKED
             }
             old?.let { media.removeLicence(it) }
             Log.i(TAG, "download $videoId: licence renewed for ${a.grant.seconds} s")
@@ -529,16 +561,19 @@ public class WolvyDownloads private constructor(context: Context) {
         }
     }
 
-    /** A viewer token that allows downloads and lasts at least a minute: [hint], the kept one, or the provider's. */
+    /**
+     * A viewer token that allows downloads and lasts at least a minute: [hint], the kept one, or
+     * the provider's. A token for another viewer is never used (Wolvy would not find the download).
+     */
     private fun pickToken(r: OfflineRecord, hint: String?): String? {
         fun usable(t: String?) = t != null && t.isNotBlank() && TokenClaims.allowsDownload(t) &&
             (TokenClaims.expiresAt(t)?.let { it - now() > 60 } ?: true)
-        if (usable(hint)) return hint
+        if (usable(hint) && OfflineRules.sameViewer(hint!!, r.viewerId)) return hint
         if (usable(r.viewerToken)) return r.viewerToken
-        val provider = providers[r.videoId] ?: tokenProvider ?: return null
+        val provider = providers.pick(r.videoId) ?: return null
         return try {
             provider.fetchViewerToken(WolvyVideo(r.videoId, r.accountId, r.viewerToken.ifBlank { "-" }))
-                ?.trim()?.takeIf { TokenClaims.allowsDownload(it) }
+                ?.trim()?.takeIf { TokenClaims.allowsDownload(it) && OfflineRules.sameViewer(it, r.viewerId) }
         } catch (e: Exception) {
             Log.i(TAG, "download ${r.videoId}: the token provider failed (${e.javaClass.simpleName})")
             null
@@ -548,13 +583,16 @@ public class WolvyDownloads private constructor(context: Context) {
     /** Wolvy says the download is gone: delete the files and licence, keep the entry as revoked. */
     private fun revokeLocal(r: OfflineRecord, error: WolvyError) {
         Log.i(TAG, "download ${r.videoId}: revoked (${error.reason})")
-        val keys = r.keySetId
-        store.update(r) {
-            it.status = OfflineRecord.STATUS_REVOKED
-            it.reason = error.reason
-            it.keySetId = null
+        // After a renewal that is running (its new licence is then the one removed here).
+        synchronized(renewLock) {
+            val keys = r.keySetId
+            store.update(r) {
+                it.status = OfflineRecord.STATUS_REVOKED
+                it.reason = error.reason
+                it.keySetId = null
+            }
+            keys?.let { media.removeLicence(it) }
         }
-        keys?.let { media.removeLicence(it) }
         media.deleteCaptions(r.videoId)
         media.clearCdnHeaders(r.accountId, r.videoId)
         removeMedia(r.videoId)
@@ -567,7 +605,7 @@ public class WolvyDownloads private constructor(context: Context) {
         val t = SystemClock.elapsedRealtime()
         if (!force && t - lastMaintenance < MAINTENANCE_GAP_MS) return
         lastMaintenance = t
-        io.execute { maintainNow() }
+        background { maintainNow() }
     }
 
     private fun maintainNow() {
@@ -603,8 +641,9 @@ public class WolvyDownloads private constructor(context: Context) {
                             .put("sig", OfflineRules.signature(r.reportKey, OfflineRules.syncMessage(r.downloadId, deleted, plays))))
                     }
                 })
+                // Signed with the device key, over these exact bytes.
                 val answer = try {
-                    WolvyHttp.postJson("${source.api.trimEnd('/')}/app_offline_sync", source.baseHeaders() + ("X-Wolvy-Device" to deviceId), body)
+                    source.sync(account, body.toString())
                 } catch (e: WolvyError) {
                     Log.i(TAG, "downloads: report not sent now (${e.reason})")
                     return
@@ -659,6 +698,12 @@ public class WolvyDownloads private constructor(context: Context) {
     internal fun openLocal(video: WolvyVideo, assumeEnded: Boolean = false): Local? {
         val r = store.get(video.videoId) ?: return null
         if (r.accountId != video.accountId || !r.active) return null
+        // Only for the viewer it was downloaded for: anyone else on this phone streams (and gets
+        // what their own token allows).
+        if (!OfflineRules.sameViewer(video.viewerToken, r.viewerId)) {
+            Log.i(TAG, "download ${r.videoId}: another viewer's token; streaming")
+            return null
+        }
         if (mediaState(r.videoId)?.state != Download.STATE_COMPLETED) return null
         var keySetId = r.keySetId ?: return null
         // The phone's DRM module counts the licence's time; when it can't say, the clock does.
@@ -676,7 +721,7 @@ public class WolvyDownloads private constructor(context: Context) {
             }
             keySetId = r.keySetId ?: return Local.Failed(expiredError())
         } else if (OfflineRules.renewDue(r.licensedAt, r.seconds, now())) {
-            io.execute { if (online()) renew(r.videoId, video.viewerToken) }
+            background { if (online()) renew(r.videoId, video.viewerToken) }
         }
         return Local.Play(LocalCopy(
             r.videoId, r.manifestUri, r.streamKeys.map { StreamKey(it[0], it[1], it[2]) }, keySetId,
@@ -706,7 +751,7 @@ public class WolvyDownloads private constructor(context: Context) {
     internal fun playStarted(videoId: String): String {
         val id = UUID.randomUUID().toString()
         val t = now()
-        io.execute {
+        background {
             store.get(videoId)?.let { r ->
                 store.update(r) {
                     it.plays.add(OfflinePlay(id, t, 0, 0, open = true))
@@ -719,8 +764,8 @@ public class WolvyDownloads private constructor(context: Context) {
 
     /** How far the play got; [ended] closes it, and it is reported when the phone is online. */
     internal fun playProgress(videoId: String, playId: String, seconds: Int, position: Int, ended: Boolean) {
-        io.execute {
-            val r = store.get(videoId) ?: return@execute
+        background {
+            val r = store.get(videoId) ?: return@background
             store.update(r) { rec ->
                 rec.plays.firstOrNull { it.id == playId }?.let { p ->
                     p.seconds = maxOf(p.seconds, seconds)
@@ -747,7 +792,7 @@ public class WolvyDownloads private constructor(context: Context) {
                 // The CDN token ended (a download paused for more than a day): once, a fresh one.
                 if (http != null && http.responseCode in setOf(401, 403, 410) && cdnRefreshed.add(id)) {
                     store.update(r) { it.cdnExp = 0 }
-                    io.execute { restart(r, null) }
+                    background(id) { restart(r, null) }
                     return
                 }
                 val full = finalException != null && generateSequence(finalException as Throwable) { it.cause }
@@ -842,9 +887,11 @@ public class WolvyDownloads private constructor(context: Context) {
     /** A download that is not active any more (revoked, or failed earlier) before a new one. */
     private fun forget(r: OfflineRecord) {
         removeMedia(r.videoId)
-        io.execute {
-            r.keySetId?.let { media.removeLicence(it) }
-            store.markDeleted(r.videoId)
+        background {
+            synchronized(renewLock) {
+                r.keySetId?.let { media.removeLicence(it) }
+                store.markDeleted(r.videoId)
+            }
         }
     }
 
@@ -879,7 +926,38 @@ public class WolvyDownloads private constructor(context: Context) {
         }
     }
 
-    private fun toError(e: Exception): WolvyError = when (e) {
+    /**
+     * Runs [block] on the downloads thread. Nothing it throws reaches the app's process (an
+     * exception, or a stack overflow or out-of-memory error from a hostile answer): it is logged
+     * and, for one download ([videoId]), reported as that download's failure.
+     */
+    private fun background(videoId: String? = null, block: () -> Unit) {
+        io.execute {
+            try {
+                block()
+            } catch (e: Throwable) {
+                if (!Limits.survivable(e)) throw e
+                val error = toError(e)
+                Log.w(TAG, "downloads: ${videoId ?: "background work"} failed: $error")
+                if (videoId != null) reportFailure(videoId, error)
+            }
+        }
+    }
+
+    private fun reportFailure(videoId: String, error: WolvyError) {
+        val r = try { store.get(videoId) } catch (e: Exception) { null }
+        if (r != null) {
+            emitFailed(r, error)
+            return
+        }
+        main.post {
+            val was = preparing.remove(videoId) ?: return@post
+            val failed = was.copy(state = DownloadState.FAILED, error = error)
+            listeners.forEach { l -> safe { l.onDownloadFailed(failed, error) } }
+        }
+    }
+
+    private fun toError(e: Throwable): WolvyError = when (e) {
         is WolvyError -> e
         is IOException -> WolvyError(WolvyError.Code.NETWORK_ERROR, "The download could not be prepared.", "network", ScrubbedCause(Scrub.summary(e)))
         else -> WolvyError(WolvyError.Code.FAILED, "The download could not be prepared.", "failed", ScrubbedCause(Scrub.summary(e)))
@@ -913,7 +991,7 @@ public class WolvyDownloads private constructor(context: Context) {
             c.readTimeout = 20_000
             c.setRequestProperty("User-Agent", media.userAgent)
             if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
-            return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return c.inputStream.use { Limits.readText(it, Limits.CAPTION_BYTES) }
         } finally {
             c.disconnect()
         }

@@ -149,4 +149,124 @@ class OfflineRulesTest {
         assertNotNull(OfflinePlay.fromJson(JSONObject().put("id", "p")))
         assertNull(OfflinePlay.fromJson(JSONObject()))
     }
+
+    // ---- a download plays for its own viewer only ----
+
+    @Test fun viewerClaimAsTheServerReadsIt() {
+        assertEquals("student-7", TokenClaims.viewerId(viewerToken(JSONObject().put("vid", "student-7"))))
+        assertEquals("33", TokenClaims.viewerId(viewerToken(JSONObject().put("vid", 33))))
+        assertNull(TokenClaims.viewerId(viewerToken(JSONObject().put("vid", ""))))
+        assertNull(TokenClaims.viewerId(viewerToken(JSONObject().put("viewer", "s7"))))
+        assertNull(TokenClaims.viewerId("not a token"))
+    }
+
+    @Test fun onlyTheSameViewerPlaysTheLocalCopy() {
+        val mine = viewerToken(JSONObject().put("vid", "Student-7").put("dl", true))
+        val theirs = viewerToken(JSONObject().put("vid", "student-8").put("dl", true))
+        assertTrue(OfflineRules.sameViewer(mine, "student-7"))   // ASCII case does not matter, as on the server
+        assertFalse(OfflineRules.sameViewer(theirs, "student-7"))
+        assertFalse(OfflineRules.sameViewer(mine, null))
+        assertFalse(OfflineRules.sameViewer(mine, ""))
+        assertFalse(OfflineRules.sameViewer("opaque-token", "student-7"))
+        assertTrue(OfflineRules.sameViewer(viewerToken(JSONObject().put("vid", 33)), "33"))
+        val r = OfflineRecord.decode(OfflineRecord.encode(listOf(record()))).single()
+        assertEquals("student-7", r.viewerId)
+    }
+
+    private fun record() = OfflineRecord(
+        videoId = "vidAbc", accountId = 33, viewerToken = "vt", downloadId = 12, reportKey = reportKey,
+        seconds = 1, licensedAt = 1, expiresAt = 2, tier = "HD", height = 720, manifestUri = "https://1.wolvy-cdn.net/m.mpd",
+        streamKeys = emptyList(), keySetId = null, drm = emptyList(), cdnToken = null, cdnExp = null, sessionId = null,
+        meta = JSONObject().put("viewer_id", "student-7"), status = OfflineRecord.STATUS_ACTIVE, reason = null,
+        plays = mutableListOf(), captionLanguages = mutableListOf(), createdAt = 1,
+    )
+
+    // ---- token providers ----
+
+    @Test fun clearingTokenProvidersForgetsThemAll() {
+        val providers = TokenProviders()
+        val global = net.wolvy.player.ViewerTokenProvider { "g" }
+        val perVideo = net.wolvy.player.ViewerTokenProvider { "v" }
+        val given = net.wolvy.player.ViewerTokenProvider { "x" }
+        val video = net.wolvy.player.WolvyVideo("vidAbc", 33, "vt")
+        providers.global = global
+        providers.put("vidAbc", perVideo)
+        assertEquals("v", providers.pick("vidAbc")?.fetchViewerToken(video))          // the video's own wins
+        assertEquals("x", providers.pick("vidAbc", given)?.fetchViewerToken(video))
+        assertEquals("g", providers.pick("other")?.fetchViewerToken(video))
+        providers.clear()
+        assertNull(providers.pick("vidAbc"))
+        assertNull(providers.pick("other"))
+        assertNull(providers.global)
+        assertEquals("x", providers.pick("vidAbc", given)?.fetchViewerToken(video))
+    }
+
+    @Test fun aProviderPickedBeforeAClearIsNeverAsked() {
+        val providers = TokenProviders()
+        val video = net.wolvy.player.WolvyVideo("vidAbc", 33, "vt")
+        var asked = 0
+        providers.global = net.wolvy.player.ViewerTokenProvider { asked++; "g" }
+        val picked = providers.pick("vidAbc")!!   // a renewal is under way with it
+        providers.clear()                         // the code that gave it went away
+        assertNull(picked.fetchViewerToken(video))
+        // The video's own provider, given before the clear, is not asked either.
+        val given = net.wolvy.player.ViewerTokenProvider { asked++; "x" }
+        val pickedGiven = providers.pick("vidAbc", given)!!
+        providers.clear()
+        assertNull(pickedGiven.fetchViewerToken(video))
+        assertEquals(0, asked)
+    }
+
+    @Test fun aPickedProviderIsLookedUpAgainBeforeEachCall() {
+        val providers = TokenProviders()
+        val video = net.wolvy.player.WolvyVideo("vidAbc", 33, "vt")
+        providers.put("vidAbc", net.wolvy.player.ViewerTokenProvider { "old" })
+        val picked = providers.pick("vidAbc")!!
+        providers.put("vidAbc", net.wolvy.player.ViewerTokenProvider { "new" })
+        assertEquals("new", picked.fetchViewerToken(video))
+        providers.remove("vidAbc")                // remove(videoId): its provider is forgotten
+        assertNull(picked.fetchViewerToken(video))
+        providers.global = net.wolvy.player.ViewerTokenProvider { "g" }
+        assertEquals("g", picked.fetchViewerToken(video))
+    }
+
+    // ---- a renewal racing remove() or a revocation ----
+
+    @Test fun aRenewedLicenceIsNeverWrittenIntoARemovedOrRevokedDownload() {
+        val store = OfflineStore(kotlin.io.path.createTempDirectory("wolvy-store").toFile())
+        val r = record()
+        store.put(r)
+        assertTrue(store.updateIfActive(r) { it.keySetId = byteArrayOf(1) })
+        assertEquals(1, r.keySetId?.single()?.toInt())
+        // remove() while the licence was being fetched.
+        store.markDeleted("vidAbc")
+        assertFalse(store.updateIfActive(r) { it.keySetId = byteArrayOf(2) })
+        assertNull(r.keySetId)
+        // Revoked (the report said so) while the licence was being fetched.
+        val revoked = record()
+        store.put(revoked)
+        store.update(revoked) { it.status = OfflineRecord.STATUS_REVOKED; it.keySetId = null }
+        assertFalse(store.updateIfActive(revoked) { it.keySetId = byteArrayOf(3) })
+        assertNull(revoked.keySetId)
+        // Replaced by a new download of the video: the old record is not written either.
+        val old = record()
+        store.put(old)
+        val replacement = record()
+        store.put(replacement)
+        assertFalse(store.updateIfActive(old) { it.keySetId = byteArrayOf(4) })
+        assertTrue(store.updateIfActive(replacement) { it.keySetId = byteArrayOf(5) })
+    }
+
+    // ---- request headers ----
+
+    @Test fun headerValuesWithLineBreaksAreRefused() {
+        assertTrue(WolvyHttp.headerSafe("4.1794000000.abc_-.0123"))
+        assertFalse(WolvyHttp.headerSafe("a\r\nX-Injected: 1"))
+        assertFalse(WolvyHttp.headerSafe("a\nb"))
+        assertFalse(WolvyHttp.headerSafe("caf\u00e9"))
+        val e = org.junit.Assert.assertThrows(net.wolvy.player.WolvyError::class.java) {
+            WolvyHttp.postForm("http://127.0.0.1:9/api/x", mapOf("X-Wolvy-App-Key-Id" to "k\r\nX-Injected: 1"), emptyMap())
+        }
+        assertEquals("invalid_header", e.reason)
+    }
 }

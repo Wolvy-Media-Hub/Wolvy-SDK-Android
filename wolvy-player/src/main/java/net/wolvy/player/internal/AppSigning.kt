@@ -1,6 +1,7 @@
 package net.wolvy.player.internal
 
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -9,21 +10,36 @@ import javax.crypto.spec.SecretKeySpec
  * Pure functions; the unit tests check them against values the server gave.
  */
 internal object AppSigning {
-    /** What the device proves: ties the proof to the server's challenge, the account and the app. */
-    fun bound(challenge: String, accountId: Long, platform: String, appId: String): String =
-        "wolvy-attest|1|$challenge|$accountId|$platform|$appId"
+    /**
+     * What the device proves: ties the proof to the server's challenge, the account, the app and
+     * this install's device key ([point], the 65-byte public point), so a proof made for one key
+     * cannot be used for another.
+     */
+    fun bound(challenge: String, accountId: Long, platform: String, appId: String, point: ByteArray): String =
+        "wolvy-attest|2|$challenge|$accountId|$platform|$appId|${hex(sha256(point))}"
 
     /** The Classic Play Integrity nonce: base64url, unpadded, of SHA-256 of [bound]. */
     fun playIntegrityNonce(bound: String): String =
         b64url(sha256(bound.toByteArray(Charsets.UTF_8)))
 
-    /** app_render_video's X-Wolvy-App-Signature. The key is used as text, as the server does. */
-    fun renderSignature(key: String, videoId: String, accountId: Long, timestamp: Long): String =
-        hmacHex(key, "$videoId:$accountId:$timestamp")
+    /** What a request is signed for: the playback endpoint, a licence, or the offline report. */
+    const val PURPOSE_RENDER: String = "render"
+    const val PURPOSE_LICENCE: String = "licence"
+    const val PURPOSE_SYNC: String = "sync"
 
-    /** The licence servers' X-Wolvy-Licence-Signature: over the SHA-256 (hex) of the licence token. */
-    fun licenceSignature(key: String, licenceToken: String, timestamp: Long): String =
-        hmacHex(key, hex(sha256(licenceToken.toByteArray(Charsets.UTF_8))) + ":" + timestamp)
+    /**
+     * The text the device key signs for one request: eight lines joined by `\n`. [device] is the
+     * X-Wolvy-Device header sent on the request (or empty), [bodyHash] the SHA-256 (hex) of the
+     * exact body bytes, [tokenHash] the SHA-256 (hex) of the licence token (or empty).
+     */
+    fun requestMessage(
+        purpose: String, keyId: String, timestamp: String, nonce: String, device: String, bodyHash: String, tokenHash: String,
+    ): String = listOf("wolvy-sig-4", purpose, keyId, timestamp, nonce, device, bodyHash, tokenHash).joinToString("\n")
+
+    private val random = SecureRandom()
+
+    /** A request nonce: 16 random bytes as 32 lowercase hex characters, new for every request. */
+    fun newNonce(): String = ByteArray(16).also { random.nextBytes(it) }.let(::hex)
 
     fun hmacHex(key: String, message: String): String {
         val mac = Mac.getInstance("HmacSHA256")
@@ -32,6 +48,8 @@ internal object AppSigning {
     }
 
     fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    fun sha256Hex(bytes: ByteArray): String = hex(sha256(bytes))
 
     fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 

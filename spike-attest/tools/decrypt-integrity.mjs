@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Phase 5, spike A2: read a Classic Play Integrity token LOCALLY with the app's own self-managed
-// response keys (the customer's-own path, phase-5-attestation.md 2.3). No Google call.
+// Test tool: read a Classic Play Integrity token LOCALLY with the app's own self-managed
+// response keys (the customer's own path). No Google call.
 //
 //   PI_KEYS_ENC=~/Downloads/api_keys.enc PI_PRIVATE_KEY=…/play-integrity-private.pem node decrypt-integrity.mjs report.txt
 //   PI_DECRYPTION_KEY_FILE=… PI_VERIFICATION_KEY_FILE=… node decrypt-integrity.mjs report.txt

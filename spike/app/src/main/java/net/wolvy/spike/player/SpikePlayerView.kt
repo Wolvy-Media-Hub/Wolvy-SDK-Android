@@ -42,7 +42,7 @@ import java.net.URLEncoder
 import java.util.UUID
 
 /**
- * Phase 3, step 1 of the SDK plan: can hardware-protected (Widevine L1) Wolvy video be shown in
+ * A test bench from before the SDK: can hardware-protected (Widevine L1) Wolvy video be shown in
  * this host (a native activity, a Flutter platform view, a React Native view)?
  *
  * Not the SDK. One view that does what the SDK will do at its simplest, and reports what
@@ -304,7 +304,7 @@ class SpikePlayerView(context: Context, private val host: String) : FrameLayout(
     // ---- report ---------------------------------------------------------------------------
 
     private fun report(): String = buildString {
-        append("Wolvy SDK spike report (phase 3 step 1)\n")
+        append("Wolvy SDK spike report\n")
         diag.forEach { (k, v) -> append(k).append(": ").append(v).append('\n') }
         append("seen by eye: ").append(seenByEye).append('\n')
         append("errors: ").append(if (errors.isEmpty()) "none" else errors.joinToString(" | ")).append('\n')
