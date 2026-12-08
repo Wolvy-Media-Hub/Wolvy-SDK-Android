@@ -78,13 +78,64 @@ Set it up once per app in the dashboard (Settings → Protection → Allowed app
 
 There's nothing to code. The SDK then proves the app before playback with Google Play Integrity, under your own Play Console project and quota. A proven app plays like Wolvy Player: with App-Only on, also on phones without hardware DRM. Only your app as installed from Google Play is proven; sideloaded or modified copies, rooted phones and emulators are refused. Without the setup, or when the proof fails, the app plays as before, under browser rules, unless you turn on "Only allow apps that prove they are genuine". `State.attested` tells you which applies.
 
+## Offline downloads
+
+A viewer downloads a video in your app and watches it without a connection until its licence ends. The video stays encrypted in the app's private storage (removed with the app) and plays only on that phone. Wolvy decides who may download, never the app:
+
+- **Your account** turns offline on in the dashboard (every Multi-DRM plan) and sets how many days a download plays (7 by default, up to 30), how many devices a viewer may hold downloads on (2 by default) and whether phones with software DRM may download (off by default; then 480p at most).
+- **Your server** allows it per viewer: `allow_download: true` (or a number of days) on `POST /v1/videos/{id}/playback-tokens`.
+- **Only proven apps** download: set up app protection first (above). A sideloaded or modified app is refused (`attestation_required`).
+
+Declare the download service in `AndroidManifest.xml` (apps that only stream need nothing):
+
+```xml
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<application …>
+    <service
+        android:name="net.wolvy.player.WolvyDownloadService"
+        android:exported="false"
+        android:foregroundServiceType="dataSync" />
+</application>
+```
+
+```kotlin
+val downloads = WolvyDownloads.get(context)
+// Renewals need a fresh token that allows downloads when the one kept with the download has expired.
+downloads.tokenProvider = ViewerTokenProvider { video -> myServer.viewerToken(video.videoId, download = true) }
+downloads.addListener(object : WolvyDownloadListener {
+    override fun onDownloadState(download: WolvyDownload) = showList(downloads.list())
+    override fun onDownloadFailed(download: WolvyDownload, error: WolvyError) = showError(error.reason)
+})
+downloads.download(WolvyVideo(videoId, accountId, tokenWithAllowDownload))   // 720p by default
+
+// Later, online or not: the local copy plays.
+player.load(WolvyVideo(videoId, accountId, anyToken))
+```
+
+| | |
+|---|---|
+| `download(video, maxHeight = 720)` | The tallest rendition at or under `maxHeight` (480 at most on software DRM) and its audio and captions. The licence is fetched first, so a refusal costs no bandwidth. Calling it again continues a stopped download or renews a due licence |
+| `pause(videoId)`, `resume(videoId)` | |
+| `remove(videoId)`, `removeAll()` | Deletes the files and the licence, and tells Wolvy (now or when next online), which frees the viewer's device |
+| `list()`, `get(videoId)` | `WolvyDownload`: `state` (`queued`, `downloading`, `paused`, `downloaded`, `expired`, `revoked`, `failed`), `percent`, `bytes`, `height`, `expiresAt`, `error` |
+| `sync()` | Sends offline plays, deletes revoked downloads and renews due licences. The SDK also does it at start, when the network comes back and after each play |
+| Events (`WolvyDownloadListener`) | `onDownloadProgress`, `onDownloadState`, `onDownloadFailed(download, error)`, `onDownloadRemoved(videoId)` |
+| Playing | `player.load(video)` plays the local copy when it is downloaded, with or without a connection; `load(video, preferDownload = false)` streams |
+
+- **Licence time** counts from the download (or the last renewal), played or not. While the phone is online, the SDK renews it by itself with a token that allows downloads: the one kept with the download while it is valid, the one the video is played with, or `tokenProvider`'s. An active viewer never sees an expiry; a phone that stays offline past the end gets `download_expired` until it is online again.
+- **Revocation:** when you remove a viewer's downloads (dashboard, or `DELETE /v1/viewers/{viewer_id}/downloads`), or the viewer may no longer download, the SDK finds it the next time the phone is online (it asks at start, when the network comes back and after each play) and deletes the files (`revoked`). A phone that never comes online keeps playing until its licence ends: that is the limit of offline DRM everywhere.
+- **Analytics:** a download is not a view. Plays of a downloaded video are kept on the phone and sent when it is online.
+- **Failure reasons:** `offline_not_allowed`, `download_not_allowed`, `device_limit`, `attestation_required`, `download_not_supported`, `download_revoked`, `hardware_drm_required`, `licence_refused`, `storage_full`, `network`.
+
 ## API
 
 The web Player API's names, so the same code ideas work in every Wolvy SDK.
 
 | Methods | Notes |
 |---|---|
-| `load(video, autoplay = true)` | Android only: starts a video (`video` may carry a `ViewerTokenProvider`) |
+| `load(video, autoplay = true, preferDownload = true)` | Android only: starts a video (`video` may carry a `ViewerTokenProvider`); a downloaded video plays from the phone |
 | `play()`, `pause()` | |
 | `seek(seconds)` | Returns the time jumped to; `not_ready` before the length is known |
 | `mute()`, `unmute()`, `setVolume(0..1)` | |
@@ -117,7 +168,7 @@ JDK 17, Android SDK 36:
 ./gradlew :wolvy-player:testDebugUnitTest :wolvy-player:assembleRelease :sample:assembleRelease
 ```
 
-`sample/` is a small app that plays the `embed_url` you paste and logs every event; add `net.wolvy.player.sample` to a test account's Allowed apps. `spike/` is the phase 3 step 1 test app (separate Gradle project).
+`sample/` is a small app that plays the `embed_url` you paste and logs every event, with Download, Remove and List buttons for offline downloads; add `net.wolvy.player.sample` to a test account's Allowed apps. Downloads need a proven app: `-PsampleAppId=<a package set up in Play Console> -PsampleVersionCode=N -PuploadKeyProps=/path/upload.properties` and `:sample:bundleRelease` make a bundle for Play's internal testing. `spike/` is the phase 3 step 1 test app (separate Gradle project).
 
 Other Wolvy SDKs: [web](https://github.com/Wolvy-Media-Hub/Wolvy-SDK) · [PHP](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-PHP) · [Node.js](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-Node) · [iOS](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-iOS) · [Flutter](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-Flutter) · [React Native](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-React-Native)
 
