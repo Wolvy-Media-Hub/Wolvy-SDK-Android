@@ -28,7 +28,7 @@ public fun interface PlaybackSource {
 
 /**
  * The SDK's own source: `POST {apiBase}/app_render_video` with the app's package name.
- * The package name must be on the account's Allowed apps (Settings → Protection).
+ * The package name must be on the account's Allowed apps (Settings → Apps).
  *
  * Built from a [Context] (the default in [WolvyPlayer]), it also proves the app is genuine when
  * the account has set up app protection for it (the dashboard's Protection panel: the
