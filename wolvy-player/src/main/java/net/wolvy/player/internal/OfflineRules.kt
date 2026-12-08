@@ -82,7 +82,7 @@ internal class OfflinePlay(
 
 /**
  * What a token's payload says. Never a verification: only Wolvy's server checks signatures. Used
- * to avoid asking for what would be refused (and billed) anyway.
+ * to avoid asking for what would be refused anyway.
  */
 internal object TokenClaims {
     /** The payload of a viewer token (`payload.signature`) or a JWT (`header.payload.signature`). */
