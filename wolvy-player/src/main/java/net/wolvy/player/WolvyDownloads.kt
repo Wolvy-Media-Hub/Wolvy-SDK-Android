@@ -99,7 +99,7 @@ public class WolvyDownloads private constructor(context: Context) {
 
         /**
          * For the Flutter and React Native wrappers: the X-Wolvy-SDK header to send (like
-         * `wolvy-flutter/0.4.0+android.0.3.0`). Call before the first [get].
+         * `wolvy-flutter/1.0.0+android.1.0.0`). Call before the first [get].
          */
         @JvmStatic
         public fun setSdkHeader(sdk: String) {
