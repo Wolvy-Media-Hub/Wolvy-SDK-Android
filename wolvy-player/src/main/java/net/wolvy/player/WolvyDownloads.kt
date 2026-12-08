@@ -68,8 +68,8 @@ import java.util.concurrent.Executors
  * ```
  *
  * Declare [WolvyDownloadService] in your manifest first. Licences last the account's days (7 by
- * default) from the download; when the phone is online and more than half is used, the SDK
- * renews it with a fresh token from [tokenProvider], so an active viewer never sees an expiry.
+ * default) from the download; while the phone is online the SDK renews it, with a fresh token from
+ * [tokenProvider] when needed, so an active viewer never sees an expiry.
  * Plays of downloaded videos are reported to Wolvy's analytics when the phone is online.
  *
  * Call it from the main thread. One per app: [get].
@@ -487,7 +487,7 @@ public class WolvyDownloads private constructor(context: Context) {
 
     /**
      * Renews the licence of [videoId] if more than half of it is used (or [force]): a fresh
-     * licence with no new download, one billed licence at Redge. [hint] is a viewer token to try
+     * licence with no new download. [hint] is a viewer token to try
      * first (the one the video is being played with); it is used only if it allows downloads.
      */
     internal fun renew(videoId: String, hint: String?, force: Boolean = false): Renewal {
@@ -579,11 +579,9 @@ public class WolvyDownloads private constructor(context: Context) {
     }
 
     /**
-     * Sends ended plays and deletions to `app_offline_sync`, signed per download with its report
-     * key. A play is stored once even if sent twice; a deletion frees the viewer's device slot.
+     * Sends ended plays and deletions to Wolvy, signed per download with its report key. A play is stored once even if sent twice; a deletion frees the viewer's device slot.
      * Every active download is in it, with or without plays: the answer gives each one's state, so
      * a revocation reaches the phone the next time it is online, not only at the next renewal.
-     * This costs no licence at Redge.
      */
     private fun report() {
         val due = store.all().filter { r -> r.status != OfflineRecord.STATUS_REVOKED || r.plays.any { !it.open } }

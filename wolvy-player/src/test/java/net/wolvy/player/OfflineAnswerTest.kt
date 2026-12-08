@@ -10,7 +10,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** A download answer of app_render_video, as Wolvy-Video-APIs sends it, and the local copy's data. */
+/** A download answer of app_render_video, as Wolvy's server sends it, and the local copy's data. */
 class OfflineAnswerTest {
     private fun answer() = JSONObject()
         .put("status", "success").put("platform", "sdk").put("session_id", "0123456789abcdef0123456789abcdef")

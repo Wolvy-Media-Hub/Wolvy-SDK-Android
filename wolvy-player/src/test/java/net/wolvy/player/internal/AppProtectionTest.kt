@@ -16,7 +16,7 @@ import org.junit.Test
 /** App protection: the signatures (against values from the server's PHP) and the attestor's flow. */
 class AppProtectionTest {
 
-    // ---- Signing: the same strings as Wolvy-Backend/app_protection.php and sdk_app_key.php ----
+    // ---- Signing: the same strings as Wolvy's server ----
 
     private val key = "4f2c0d5e6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f"
 

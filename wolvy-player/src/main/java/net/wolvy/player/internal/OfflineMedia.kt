@@ -98,8 +98,7 @@ internal class OfflineMedia private constructor(context: Context) {
 
     /**
      * Fetches a persistent Widevine licence for [format] (its DRM init data) from [licenceUrl],
-     * with a proven app's licence signature in [headers]. Returns the key set id. One billed
-     * licence at Redge.
+     * with a proven app's licence signature in [headers]. Returns the key set id.
      */
     fun downloadLicence(licenceUrl: String, headers: Map<String, String>, format: Format): ByteArray {
         val helper = OfflineLicenseHelper.newWidevineInstance(
@@ -135,8 +134,8 @@ internal class OfflineMedia private constructor(context: Context) {
     }
 
     /**
-     * Removes a stored licence from this phone only (Android 10+). No release request goes to the
-     * licence server: Redge bills every request, and the server frees the slot on the SDK's word.
+     * Removes a stored licence from this phone only (Android 10+). The device slot is freed by the
+     * report to Wolvy (see WolvyDownloads.report).
      */
     fun removeLicence(keySetId: ByteArray) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return

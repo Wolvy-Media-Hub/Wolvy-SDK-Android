@@ -53,8 +53,8 @@ class OfflineRulesTest {
         assertFalse(OfflineRules.renewDue(licensedAt = 1000, seconds = 0, now = 999_999))
     }
 
-    // Vectors from Wolvy-Backend offline_downloads.php: wolvy_offline_report_key(str_repeat("k", 32),
-    // 12, 33, "vidAbc", "student-7"), wolvy_offline_sync_message and hash_hmac('sha256').
+    // Vectors from Wolvy's server: the report key for (32 × "k", download 12, account 33, "vidAbc",
+    // "student-7"), the sync message and its HMAC-SHA256.
     private val reportKey = "eb711934de8e1e829a6557222019b07c5a53f4738aab7b607d664ed991a865ca"
     private val plays = listOf(
         OfflinePlay("3f1c2a9e-0000-4000-8000-000000000001", 1765180800, 95, 120, open = false),

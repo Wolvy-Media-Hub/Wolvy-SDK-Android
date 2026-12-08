@@ -17,8 +17,8 @@ public data class WolvyDownload(
     /** The height of the downloaded rendition, once chosen. */
     val height: Int?,
     /**
-     * When the licence ends unless it is renewed: the SDK renews it by itself when the phone is
-     * online and more than half of it is used. Null before the licence is fetched.
+     * When the licence ends unless it is renewed: the SDK renews it by itself while the phone is
+     * online. Null before the licence is fetched.
      */
     val expiresAt: Long?,
     /** For [DownloadState.FAILED] and [DownloadState.REVOKED]: why. */

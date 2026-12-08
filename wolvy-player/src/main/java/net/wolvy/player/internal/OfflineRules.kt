@@ -6,8 +6,8 @@ import org.json.JSONObject
  * The rules of offline downloads that need no Android: which rendition to download, when to
  * renew, what the tokens say, and the signed play report. Pure functions, unit-tested.
  *
- * The server side is Wolvy-Video-APIs `app_render_video.php` (purposes `download` and `renew`)
- * and `app_offline_sync.php`; the plan is `future plans/sdk-plan/phase-5-offline-downloads.md`.
+ * The server answers the purposes `download` and `renew` of the app playback endpoint and takes
+ * the play reports.
  */
 internal object OfflineRules {
     /** The default ceiling of [net.wolvy.player.WolvyDownloads.download]. */
@@ -35,15 +35,13 @@ internal object OfflineRules {
         renditions.filter { it.height in 1..cap }.maxWithOrNull(compareBy({ it.height }, { it.bitrate }))
 
     /**
-     * Whether a licence is due for renewal: more than half of its life used. Every renewal is a
-     * licence Redge bills, so a download played every day of 7 costs about two a week, not seven.
+     * Whether a licence is due for renewal: more than half of its life used.
      */
     fun renewDue(licensedAt: Long, seconds: Long, now: Long): Boolean =
         seconds > 0 && now - licensedAt >= seconds / 2
 
     /**
-     * The text a sync entry's signature covers, exactly as the server builds it
-     * (Wolvy-Backend `offline_downloads.php`, `wolvy_offline_sync_message`):
+     * The text a sync entry's signature covers, exactly as the server builds it:
      * `<download_id>|<0 or 1>|<id>,<started_at>,<seconds>,<position>;…`, plays in the order sent.
      */
     fun syncMessage(downloadId: Long, deleted: Boolean, plays: List<OfflinePlay>): String =
