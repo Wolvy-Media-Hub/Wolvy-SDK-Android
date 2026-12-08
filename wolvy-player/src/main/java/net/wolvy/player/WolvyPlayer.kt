@@ -21,14 +21,18 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import net.wolvy.player.internal.CdnHttpDataSource
 import net.wolvy.player.internal.Cue
 import net.wolvy.player.internal.ErrorKind
+import net.wolvy.player.internal.Limits
 import net.wolvy.player.internal.PlaybackFetcher
 import net.wolvy.player.internal.ProgressTracker
 import net.wolvy.player.internal.QualityPolicy
 import net.wolvy.player.internal.RecoveryPolicy
 import net.wolvy.player.internal.Scrub
 import net.wolvy.player.internal.ScrubbedCause
+import net.wolvy.player.internal.SignedDrmSessionManagerProvider
+import net.wolvy.player.internal.VideoOutputs
 import net.wolvy.player.internal.VttParser
 import net.wolvy.player.internal.WidevineLevel
 import java.net.HttpURLConnection
@@ -61,9 +65,11 @@ public class WolvyPlayer @JvmOverloads constructor(
     context: Context,
     private val source: PlaybackSource = AppRenderVideoSource(context),
 ) {
-    private companion object {
-        const val TAG = "WolvyPlayer"
-        const val TICK_MS = 250L
+    internal companion object {
+        private const val TAG = "WolvyPlayer"
+        private const val TICK_MS = 250L
+        /** The view could not protect its window: nothing plays until it can. */
+        const val SCREEN_PROTECTION_UNAVAILABLE: String = "screen_protection_unavailable"
     }
 
     private val app = context.applicationContext
@@ -79,17 +85,15 @@ public class WolvyPlayer @JvmOverloads constructor(
     public val widevineLevel: String = WidevineLevel.read()
     private val softwareDrm = widevineLevel == "L2" || widevineLevel == "L3"
 
-    private val mediaHttp = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
+    // Media requests carry the CDN token and the session id, and only to Wolvy's CDN: an address
+    // in a manifest that points elsewhere never gets them, nor does a redirect to another host.
+    @Volatile private var cdnHeaders: Map<String, String> = emptyMap()
+    private val mediaHttp = CdnHttpDataSource.Factory(userAgent) { cdnHeaders }
+    private val drmHttp = DefaultHttpDataSource.Factory().setUserAgent(userAgent)
     private val trackSelector = DefaultTrackSelector(app)
     internal val exo: ExoPlayer = ExoPlayer.Builder(app)
         .setTrackSelector(trackSelector)
-        .setMediaSourceFactory(
-            DefaultMediaSourceFactory(mediaHttp).setDrmSessionManagerProvider(
-                DefaultDrmSessionManagerProvider().apply {
-                    setDrmHttpDataSourceFactory(DefaultHttpDataSource.Factory().setUserAgent(userAgent))
-                },
-            ),
-        )
+        .setMediaSourceFactory(DefaultMediaSourceFactory(mediaHttp))
         .build()
 
     private var quality = QualityPolicy(softwareDrm)
@@ -104,10 +108,13 @@ public class WolvyPlayer @JvmOverloads constructor(
     private var fatal: WolvyError? = null
     private var released = false
     private var wantPlay = false
-    // The view that confirmed screen protection and shows this player. A player can move to
-    // another view (a new view in a new layout); only the view that holds it can withdraw it.
-    private var protector: Any? = null
-    private val protectionConfirmed: Boolean get() = protector != null
+    // The view the video is drawn in (the last one to take the player), and whether that view has
+    // confirmed screen protection on its window. A view that has handed the video to another one,
+    // or left the screen, no longer counts.
+    private val outputs = VideoOutputs<WolvyPlayerView> { it.isShowing }
+    private val outputView: WolvyPlayerView? get() = outputs.output
+    private val protectionConfirmed: Boolean get() = outputs.confirmed
+    private var preferDownload = true
     private var userVolume = 1f
     private var muted = false
     private var captionLanguage: String? = null
@@ -182,7 +189,10 @@ public class WolvyPlayer @JvmOverloads constructor(
         local = null
         localRetried = false
         this.video = video
+        this.preferDownload = preferDownload
         data = null
+        // A screen-protection error belongs to the view, not the video: it is checked again below.
+        val protectionFailed = fatal?.reason == SCREEN_PROTECTION_UNAVAILABLE
         fatal = null
         readySent = false
         wantPlay = autoplay
@@ -194,6 +204,7 @@ public class WolvyPlayer @JvmOverloads constructor(
         exo.stop()
         exo.clearMediaItems()
         val gen = ++generation
+        if (protectionFailed) outputView?.recheckProtection()
         val dl = if (preferDownload) WolvyDownloads.existing(app) else null
         downloads = dl
         if (dl == null) {
@@ -201,7 +212,8 @@ public class WolvyPlayer @JvmOverloads constructor(
             return
         }
         io.execute {
-            val found = try { dl.openLocal(video) } catch (e: Exception) {
+            val found = try { dl.openLocal(video) } catch (e: Throwable) {
+                if (!Limits.survivable(e)) throw e
                 Log.w(TAG, "local copy not readable: ${e.javaClass.simpleName}")
                 null
             }
@@ -229,12 +241,21 @@ public class WolvyPlayer @JvmOverloads constructor(
         prepare(startMs)
     }
 
-    /** After an error: try again from where playback stopped. */
+    /**
+     * After an error: try again from where playback stopped. A screen-protection error is not
+     * cleared by this: the view showing the video checks its window again, and playback goes on
+     * only once protection is confirmed.
+     */
     public fun retry() {
         checkMain()
         if (released) throw destroyed()
+        if (fatal?.reason == SCREEN_PROTECTION_UNAVAILABLE) {
+            outputView?.recheckProtection()
+            return
+        }
         val v = video ?: return
-        if (data == null) { load(v, wantPlay); return }
+        // Loaded again as it was asked for: a local copy, or streaming.
+        if (data == null) { load(v, wantPlay, preferDownload); return }
         fatal = null
         recovery.reset()
         if (local != null) { prepare(exo.currentPosition.coerceAtLeast(0)); return }
@@ -248,7 +269,10 @@ public class WolvyPlayer @JvmOverloads constructor(
                 Result.success(fetcher.fetch(v, sessionId, System.currentTimeMillis() / 1000))
             } catch (e: WolvyError) {
                 Result.failure(e)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // An exception of a custom source, or a stack overflow or out-of-memory error from
+                // a hostile answer: this request fails, the app goes on.
+                if (!Limits.survivable(e)) throw e
                 Result.failure(WolvyError(WolvyError.Code.FAILED, "Playback data could not be read.", "source_failed",
                     ScrubbedCause(Scrub.summary(e))))
             }
@@ -266,9 +290,9 @@ public class WolvyPlayer @JvmOverloads constructor(
     private fun apply(d: PlaybackData) {
         data = d
         tokenIssuedAt = SystemClock.elapsedRealtime()
-        // Every media request carries the CDN token and the session id: the CDN edges derive
+        // Every CDN request carries the CDN token and the session id: the CDN edges derive
         // watch time and usage from their logs, keyed by the session id.
-        mediaHttp.setDefaultRequestProperties(d.cdnHeaders)
+        cdnHeaders = d.cdnHeaders
     }
 
     private fun prepare(startMs: Long) {
@@ -300,18 +324,22 @@ public class WolvyPlayer @JvmOverloads constructor(
             .setDrmConfiguration(
                 MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
                     .setLicenseUri(d.licenceUrl)
-                    // A proven app signs its licence requests; the signature lasts as long as the licence token.
                     .setLicenseRequestHeaders(d.licenceHeaders)
                     .build(),
             )
             .build()
-        exo.setMediaItem(item, startMs)
+        // A proven app signs each licence request when Media3 makes it (a new nonce and the
+        // request's own body every time, retries and renewals included).
+        val mediaSource = DefaultMediaSourceFactory(mediaHttp)
+            .setDrmSessionManagerProvider(SignedDrmSessionManagerProvider(drmHttp, d.licenceSigner))
+            .createMediaSource(item)
+        exo.setMediaSource(mediaSource, startMs)
         startPrepared()
     }
 
     private fun startPrepared() {
         exo.prepare()
-        exo.playWhenReady = wantPlay && protectionConfirmed
+        exo.playWhenReady = wantPlay && protectionConfirmed && fatal == null
         exo.volume = if (muted) 0f else userVolume
         main.removeCallbacks(ticker)
         main.post(ticker)
@@ -389,7 +417,10 @@ public class WolvyPlayer @JvmOverloads constructor(
         val pos = exo.currentPosition.coerceAtLeast(0)
         val gen = generation
         io.execute {
-            val r = try { dl.afterLocalLicenceError(v) } catch (e: Exception) { null }
+            val r = try { dl.afterLocalLicenceError(v) } catch (e: Throwable) {
+                if (!Limits.survivable(e)) throw e
+                null
+            }
             main.post {
                 if (released || gen != generation) return@post
                 when (r) {
@@ -595,8 +626,11 @@ public class WolvyPlayer @JvmOverloads constructor(
         val file = local?.let { c -> downloads?.takeIf { language in c.captionLanguages }?.captionFile(c.videoId, language) }
         val gen = generation
         io.execute {
-            val parsed = try { VttParser.parse(file?.readText() ?: httpGet(url)) } catch (e: Exception) {
-                Log.w(TAG, "captions $language could not be loaded: ${e.message}")
+            val parsed = try {
+                VttParser.parse(if (file != null) file.inputStream().use { Limits.readText(it, Limits.CAPTION_BYTES) } else httpGet(url))
+            } catch (e: Throwable) {
+                if (!Limits.survivable(e)) throw e
+                Log.w(TAG, "captions $language could not be loaded: ${e.javaClass.simpleName}")
                 emptyList()
             }
             main.post { if (!released && gen == generation && captionLanguage == language) cues = parsed }
@@ -649,18 +683,68 @@ public class WolvyPlayer @JvmOverloads constructor(
         exo.release()
         io.shutdownNow()
         listeners.clear()
+        outputs.clear()
     }
 
     // ---- for WolvyPlayerView -----------------------------------------------------------------
 
     /**
-     * Set by a view once FLAG_SECURE is confirmed on its window; nothing plays before. The last
-     * view to confirm holds the player; another view letting go does not stop it.
+     * A view takes the video output (it was given this player, again or for the first time, or it
+     * came back on screen while no other view showed the video). From now on only that view's
+     * screen protection counts: the view that showed the video before no longer does.
      */
-    internal fun setProtection(view: Any, confirmed: Boolean) {
-        if (confirmed) protector = view
-        else if (protector === view) protector = null
-        else return
+    internal fun takeOutput(view: WolvyPlayerView) {
+        if (outputs.output === view) return
+        outputs.take(view)
+        updatePlayWhenReady()
+    }
+
+    /** Whether [view] is the view the video is drawn in. */
+    internal fun isOutput(view: WolvyPlayerView): Boolean = outputs.output === view
+
+    /** Whether [view] may take the output by itself: no other view on screen shows the video. */
+    internal fun outputFreeFor(view: WolvyPlayerView): Boolean = !released && outputs.freeFor(view)
+
+    /** [view] was given this player (it may take the video over later). */
+    internal fun addView(view: WolvyPlayerView) = outputs.add(view)
+
+    /**
+     * A view lets the player go (given another player, or taken off the screen, its Activity
+     * destroyed): it no longer shows the video nor counts as protecting it, and the player keeps
+     * no reference to it. If it was showing the video, another view of this player that is on
+     * screen takes over (and confirms its own window's protection first).
+     */
+    internal fun dropView(view: WolvyPlayerView) {
+        val next = outputs.drop(view)
+        if (next != null && !released) {
+            next.takeOutputBack(this)
+            return
+        }
+        updatePlayWhenReady()
+    }
+
+    /**
+     * Set by a view once FLAG_SECURE is confirmed on the window it is in; nothing plays before.
+     * Only the view the video is drawn in counts. Confirming clears an earlier screen-protection
+     * error of that view.
+     */
+    internal fun setProtection(view: WolvyPlayerView, confirmed: Boolean) {
+        if (confirmed) {
+            if (!outputs.confirm(view)) return
+            if (fatal?.reason == SCREEN_PROTECTION_UNAVAILABLE) {
+                fatal = null
+                // The video's data may have failed to load meanwhile (its error was not reported
+                // over the protection error): load it again.
+                val v = video
+                if (data == null && v != null && !released) { load(v, wantPlay, preferDownload); return }
+            }
+        } else {
+            outputs.unconfirm(view)
+        }
+        updatePlayWhenReady()
+    }
+
+    private fun updatePlayWhenReady() {
         if (!released) exo.playWhenReady = wantPlay && protectionConfirmed && fatal == null
     }
 
@@ -697,7 +781,7 @@ public class WolvyPlayer @JvmOverloads constructor(
             c.readTimeout = 20_000
             c.setRequestProperty("User-Agent", userAgent)
             if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode}")
-            return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return c.inputStream.use { Limits.readText(it, Limits.CAPTION_BYTES) }
         } finally {
             c.disconnect()
         }

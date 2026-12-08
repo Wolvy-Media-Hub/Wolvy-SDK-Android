@@ -12,31 +12,98 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
- * App protection: proves this app to Wolvy with the customer's own Play
- * Integrity, and keeps the app key Wolvy gives back. With the key, app_render_video and the
- * licence requests are signed, and Wolvy treats the app like Wolvy Player.
+ * App protection: proves this app to Wolvy with the customer's own Play Integrity, for this
+ * install's device key ([DeviceSigner]), and keeps the app key id Wolvy gives back. A proven app
+ * signs app_render_video, the licence requests and the offline report with its device key, and
+ * Wolvy treats it like Wolvy Player.
  *
  * 1. `POST {api}/app_challenge` says how the app proves itself. `method: null` means the account
  *    has not set up protection for this app: the app plays unproven (browser rules).
  * 2. A Classic Play Integrity token, with no Cloud project number (so it runs under the project
- *    linked to the app in the customer's Play Console) and the nonce of [AppSigning.bound].
- * 3. `POST {api}/app_attest` checks it and answers the app key (6 hours).
+ *    linked to the app in the customer's Play Console) and the nonce of [AppSigning.bound], which
+ *    covers the device key.
+ * 3. `POST {api}/app_attest` with the device key checks it and answers an app key id (6 hours).
+ *    The answer holds no secret: the device key signs.
  *
  * Every failure falls back to unproven, and is not tried again for a while, so playback never
- * waits on it twice. A refusal from Wolvy (rooted phone, a copy of the app) is kept in
- * [lastRefusal] so the error shown when the account requires proven apps says why.
- * Only called on the player's background thread.
+ * waits on it twice. A phone without a device key plays unproven. A refusal from Wolvy (rooted
+ * phone, a copy of the app) is kept ([lastRefusal]) so the error shown when the account requires
+ * proven apps says why. Keys, waits and refusals live in a [KeyCache]: the SDK's own sources share
+ * one per process, so players and downloads make one proof per account between them. Only called
+ * on background threads.
  */
 internal class AppAttestor(
     private val appId: String,
     private val sdk: String,
     private val apiBase: String,
     private val tokens: IntegrityTokens,
+    private val deviceSigner: () -> DeviceSigner?,
     private val post: (String, Map<String, String>, Map<String, String>) -> WolvyHttp.Answer = WolvyHttp::postForm,
     private val clock: () -> Long = { System.currentTimeMillis() / 1000 },
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    private val keys: KeyCache = KeyCache(),
 ) {
-    class AppKey(val accountId: Long, val keyId: String, val key: String, val expiresAt: Long)
+    /**
+     * A proven app's key: its public id, its end ([expiresAt], on Wolvy's clock) and the device key
+     * that signs with it. [clockOffset] is Wolvy's clock minus the phone's, in seconds, learned when
+     * the key was issued: the timestamps sent and the key's renewal follow Wolvy's clock, so a phone
+     * whose clock is wrong by minutes or hours still signs requests Wolvy accepts.
+     */
+    class AppKey(
+        val accountId: Long,
+        val keyId: String,
+        val expiresAt: Long,
+        private val signer: DeviceSigner,
+        val clockOffset: Long = 0,
+    ) {
+        /** This install's device id (header X-Wolvy-Device). */
+        val deviceId: String = DeviceKeys.deviceId(signer.publicPoint)
+
+        /** Wolvy's time when the phone's clock reads [deviceNow] (Unix seconds). */
+        fun serverTime(deviceNow: Long): Long = deviceNow + clockOffset
+
+        /**
+         * The four signature headers of one request. [body] is the exact body sent, [device] the
+         * X-Wolvy-Device header sent with it (or empty), [tokenHash] the licence token's SHA-256
+         * (hex, or empty). [deviceNow] is the phone's clock; the timestamp sent is Wolvy's
+         * ([serverTime]). [nonce] must be new for every request.
+         */
+        fun headers(purpose: String, body: ByteArray, device: String, tokenHash: String, deviceNow: Long, nonce: String): Map<String, String> {
+            val ts = serverTime(deviceNow).toString()
+            val message = AppSigning.requestMessage(purpose, keyId, ts, nonce, device, AppSigning.sha256Hex(body), tokenHash)
+            return linkedMapOf(
+                "X-Wolvy-App-Key-Id" to keyId,
+                "X-Wolvy-App-Timestamp" to ts,
+                "X-Wolvy-App-Nonce" to nonce,
+                "X-Wolvy-App-Signature" to AppSigning.b64url(signer.sign(message.toByteArray(Charsets.UTF_8))),
+            )
+        }
+    }
+
+    /**
+     * App keys, waits and refusals per API base, app and account. [PROCESS] is shared by the SDK's
+     * own sources, so every player and the downloads of one process use one proof (one Play
+     * Integrity request) and its key; the key id is public and bound to this install's device key,
+     * so sharing it gives nothing away. One proof at a time per key: other callers wait for it.
+     */
+    class KeyCache {
+        class Entry {
+            var key: AppKey? = null
+            var waitUntil: Long = 0
+            @Volatile var lastRefusal: WolvyError? = null
+        }
+
+        private val entries = HashMap<String, Entry>()
+
+        @Synchronized
+        fun entry(apiBase: String, appId: String, accountId: Long): Entry =
+            entries.getOrPut("${apiBase.trimEnd('/')}\n$appId\n$accountId") { Entry() }
+
+        companion object {
+            /** The one this process's players and downloads share. */
+            val PROCESS: KeyCache = KeyCache()
+        }
+    }
 
     /** Gets a Play Integrity token. Throws [IntegrityFailure] when it cannot. */
     fun interface IntegrityTokens {
@@ -45,48 +112,68 @@ internal class AppAttestor(
 
     class IntegrityFailure(val code: Int, val retryable: Boolean, message: String?) : Exception(message)
 
-    private companion object {
-        const val TAG = "WolvyPlayer"
+    companion object {
+        private const val TAG = "WolvyPlayer"
         /** Renew the key this long before it ends. */
-        const val RENEW_MARGIN = 60L
+        private const val RENEW_MARGIN = 60L
         /** How long to play unproven before trying again, by cause. */
-        const val AGAIN_NOT_SET_UP = 600L
-        const val AGAIN_REFUSED = 600L
-        const val AGAIN_FAILED = 300L
-        const val AGAIN_NETWORK = 30L
+        private const val AGAIN_NOT_SET_UP = 600L
+        private const val AGAIN_REFUSED = 600L
+        private const val AGAIN_FAILED = 300L
+        private const val AGAIN_NETWORK = 30L
         /** Play Integrity: attempts for a transient error, and the first wait (doubled each time). */
-        const val ATTEMPTS = 3
-        const val FIRST_WAIT_MS = 1_000L
-    }
+        private const val ATTEMPTS = 3
+        private const val FIRST_WAIT_MS = 1_000L
 
-    @Volatile private var key: AppKey? = null
-    private var waitAccount = 0L
-    private var waitUntil = 0L
+        /** The only app key id accepted: `4.{expires_at}.{device_key}.{32 hex}`. */
+        private val KEY_ID = Regex("^4\\.([0-9]{10})\\.([A-Za-z0-9_-]{87})\\.([0-9a-f]{32})$")
 
-    /** Wolvy's last refusal of this app's proof (device_compromised, app_not_genuine, …), if any. */
-    @Volatile var lastRefusal: WolvyError? = null
-        private set
-
-    /** A valid app key for [accountId], or null to play unproven. */
-    fun keyFor(accountId: Long): AppKey? {
-        val now = clock()
-        key?.let { if (it.accountId == accountId && it.expiresAt - now > RENEW_MARGIN) return it }
-        if (waitAccount == accountId && now < waitUntil) return null
-        return try {
-            attest(accountId).also { key = it; lastRefusal = null }
-        } catch (e: Unproven) {
-            Log.i(TAG, "app protection: playing unproven (${e.reason})")
-            key = null
-            waitAccount = accountId
-            waitUntil = now + e.againAfter
-            null
+        /** Whether [keyId] is an app key id for the device key [deviceKey], ending at [expiresAt]. */
+        fun validKeyId(keyId: String, deviceKey: String, expiresAt: Long): Boolean {
+            val m = KEY_ID.matchEntire(keyId) ?: return false
+            return m.groupValues[2] == deviceKey && m.groupValues[1].toLongOrNull() == expiresAt
         }
     }
 
-    /** Wolvy refused the key (expired or unknown): prove the app again on the next request. */
-    fun invalidate() {
-        key = null
-        waitUntil = 0
+    /** Wolvy's last refusal of this app's proof for [accountId] (device_compromised, app_not_genuine, …), if any. */
+    fun lastRefusal(accountId: Long): WolvyError? = keys.entry(apiBase, appId, accountId).lastRefusal
+
+    /** This install's device id, or null when the phone has no device key. */
+    val deviceId: String? get() = deviceSigner()?.let { DeviceKeys.deviceId(it.publicPoint) }
+
+    /**
+     * A valid app key for [accountId], or null to play unproven. While a proof for the same key is
+     * running, other callers wait for it and share its outcome.
+     */
+    fun keyFor(accountId: Long): AppKey? {
+        val e = keys.entry(apiBase, appId, accountId)
+        synchronized(e) {
+            val now = clock()
+            e.key?.let { if (it.expiresAt - it.serverTime(now) > RENEW_MARGIN) return it }
+            if (now < e.waitUntil) return null
+            return try {
+                attest(accountId, e).also { e.key = it; e.lastRefusal = null }
+            } catch (u: Unproven) {
+                Log.i(TAG, "app protection: playing unproven (${u.reason})")
+                e.key = null
+                e.waitUntil = now + u.againAfter
+                null
+            }
+        }
+    }
+
+    /**
+     * Wolvy refused [key] (it ended, or the phone's clock moved since it was issued): the next
+     * request proves the app again. A key another caller has proven meanwhile is kept.
+     */
+    fun invalidate(key: AppKey) {
+        val e = keys.entry(apiBase, appId, key.accountId)
+        synchronized(e) {
+            if (e.key === key) {
+                e.key = null
+                e.waitUntil = 0
+            }
+        }
     }
 
     private class Unproven(val reason: String, val againAfter: Long) : Exception(reason)
@@ -100,7 +187,12 @@ internal class AppAttestor(
             throw Unproven("$endpoint: ${e.reason}", AGAIN_NETWORK)
         }
 
-    private fun attest(accountId: Long): AppKey {
+    private fun attest(accountId: Long, entry: KeyCache.Entry): AppKey {
+        val signer = try { deviceSigner() } catch (e: Exception) { null }
+            ?: throw Unproven("no device key", AGAIN_FAILED)
+        val point = signer.publicPoint
+        val deviceKey = DeviceKeys.deviceKey(point)
+
         val account = accountId.toString()
         val ch = call("app_challenge", mapOf("user_id" to account))
         if (ch.json.optString("status") != "success") {
@@ -112,21 +204,27 @@ internal class AppAttestor(
         val challenge = ch.json.optString("challenge")
         if (!Regex("^[0-9a-f]{64}$").matches(challenge)) throw Unproven("bad challenge", AGAIN_FAILED)
 
-        val nonce = AppSigning.playIntegrityNonce(AppSigning.bound(challenge, accountId, "android", appId))
+        val nonce = AppSigning.playIntegrityNonce(AppSigning.bound(challenge, accountId, "android", appId, point))
         val token = integrityToken(nonce)
 
-        val at = call("app_attest", mapOf("user_id" to account, "challenge" to challenge, "token" to token))
+        val at = call("app_attest", mapOf("user_id" to account, "challenge" to challenge, "token" to token, "device_key" to deviceKey))
         val j = at.json
         if (j.optString("status") == "success") {
             val keyId = j.optString("key_id")
-            val keyValue = j.optString("key")
             val expires = j.optLong("expires_at", 0)
-            if (keyId.isEmpty() || keyValue.isEmpty() || expires <= 0) throw Unproven("bad app key answer", AGAIN_FAILED)
-            return AppKey(accountId, keyId, keyValue, expires)
+            val ttl = j.optLong("ttl", 0)
+            // Only a key id for this device key, and no secret in the answer: anything else (an
+            // older server) plays unproven.
+            if (j.has("key") || ttl <= 0 || !validKeyId(keyId, deviceKey, expires)) {
+                throw Unproven("unexpected app key answer", AGAIN_FAILED)
+            }
+            // Wolvy issued the key at expires_at - ttl on its own clock: how far the phone's is off.
+            val offset = (expires - ttl) - clock()
+            return AppKey(accountId, keyId, expires, signer, offset)
         }
         val code = j.optString("code").ifEmpty { "http_${at.status}" }
         if (code == "device_compromised" || code == "app_not_genuine" || code == "attestation_failed") {
-            lastRefusal = WolvyError(
+            entry.lastRefusal = WolvyError(
                 if (code == "device_compromised") WolvyError.Code.DEVICE_NOT_SUPPORTED else WolvyError.Code.PLAYBACK_ERROR,
                 j.optString("message").ifEmpty { "This app couldn't verify itself." }, code,
             )

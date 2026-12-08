@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Phase 5, spike A: decode a Play Integrity token from the spike app's report with the Cloud
-// project's service account, and check it the way the design's app_attest.php would.
+// Test tool: decode a Play Integrity token from the spike app's report with the Cloud
+// project's service account, and check it the way Wolvy's app_attest does.
 //
 //   GOOGLE_SA_KEY=/path/outside/the/repos/key.json node decode-integrity.mjs report.txt [--as <package>]
 //
@@ -62,7 +62,7 @@ const p = body.tokenPayloadExternal ?? {};
 console.log('Verdict:');
 console.log(JSON.stringify(p, null, 2));
 
-// --- The design's checks (phase-5-attestation.md, 2.3) ---
+// --- The checks app protection makes ---
 const rd = p.requestDetails ?? {}, ai = p.appIntegrity ?? {}, di = p.deviceIntegrity ?? {};
 const expected = report.type === 'standard' ? report.request_hash : report.nonce;
 // Google returns a Classic nonce with base64 padding added; compare without it.

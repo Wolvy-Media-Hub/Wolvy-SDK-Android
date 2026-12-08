@@ -5,7 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// For the Play internal-testing upload (spike A2): -PuploadKeyProps=/path/upload.properties
+// For the Play internal-testing upload (the customer's own Play Integrity): -PuploadKeyProps=/path/upload.properties
 // (storeFile, storePassword, keyAlias, keyPassword), kept outside the repository. Without it,
 // release builds are signed with the debug key, for sideloading on test phones.
 val uploadProps = (findProperty("uploadKeyProps") as String?)?.let { path ->

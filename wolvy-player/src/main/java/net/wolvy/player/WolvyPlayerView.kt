@@ -30,9 +30,15 @@ import kotlin.math.min
  * (unless [showControls] is false) controls in the account's colour with quality, captions and
  * speed in a menu.
  *
- * It sets FLAG_SECURE on its window while attached and the player plays only once that is
- * confirmed: screenshots and screen recordings of the whole screen are black meanwhile.
+ * It sets FLAG_SECURE on the window it is attached to (the Activity's, or a Dialog's, a bottom
+ * sheet's or a popup's when it is shown in one) while attached, and the player plays only once
+ * that is confirmed: screenshots and screen recordings of that window are black meanwhile.
  * The fullscreen button reports [WolvyPlayerListener.onFullscreenChange]; the app resizes the view.
+ *
+ * One player can be given to several views (a fullscreen screen of its own, say): the last view
+ * given it shows the video. Setting the same player again, or the view coming back on screen
+ * while no other view shows the video, makes this view show it again. A view taken off its window
+ * (its Activity destroyed) lets the player go by itself: the player keeps no reference to it.
  */
 @OptIn(UnstableApi::class)
 public class WolvyPlayerView @JvmOverloads constructor(
@@ -46,7 +52,7 @@ public class WolvyPlayerView @JvmOverloads constructor(
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val guard = ScreenGuard(context)
+    private val guard = ScreenGuard(this)
     private val exoView = PlayerView(context)
     private val videoBox = FrameLayout(context)
     private val watermark = TextView(context)
@@ -57,14 +63,23 @@ public class WolvyPlayerView @JvmOverloads constructor(
     private var fullscreen = false
     private var protectedWindow = false
 
-    /** The player to show. Setting another one detaches the previous. */
+    /**
+     * The player to show. Setting another one detaches the previous; setting the same one again
+     * (back from a fullscreen screen, say) makes this view show the video again.
+     */
     public var player: WolvyPlayer? = null
         set(value) {
-            if (field === value) return
-            field?.let { detach(it) }
+            if (field === value) {
+                value?.let { show(it) }
+                return
+            }
+            field?.let { unbind(it) }
             field = value
-            value?.let { attach(it) }
+            value?.let { show(it) }
         }
+
+    /** True while this view listens to [player] and is one of its views ([bind]). */
+    private var bound = false
 
     /** False for a bare player: no controls, no menu (draw your own with the player's methods). */
     public var showControls: Boolean = true
@@ -161,47 +176,110 @@ public class WolvyPlayerView @JvmOverloads constructor(
         }
     }
 
-    private fun attach(p: WolvyPlayer) {
-        exoView.player = p.exo
+    /**
+     * Listens to [p] (its errors and look show here) and is one of its views. The picture is drawn
+     * here only while this view shows the video ([show]): a Media3 view given the player takes
+     * its picture.
+     */
+    private fun bind(p: WolvyPlayer) {
+        if (bound) return
+        bound = true
+        p.addView(this)
         p.addListener(events)
         p.exo.addListener(videoSizes)
-        if (isAttachedToWindow) protect(p)
         p.lastError?.let { events.onError(it) }
         if (p.videoInfo != null) applyLook()
     }
 
-    private fun detach(p: WolvyPlayer) {
-        p.setProtection(this, false)
+    /** Stops listening to [p] and lets it go: the player keeps no reference to this view. */
+    private fun unbind(p: WolvyPlayer) {
+        if (!bound) return
+        bound = false
         p.removeListener(events)
         p.exo.removeListener(videoSizes)
         exoView.player = null
         main.removeCallbacks(moveWatermark)
         watermark.visibility = GONE
         caption.visibility = GONE
+        // Last: another view of the player that is on screen may take the video over.
+        p.dropView(this)
     }
+
+    /**
+     * This view shows [p]'s video: it takes the output first (so only this view's window's
+     * protection counts, and nothing plays until it is confirmed here), then the picture.
+     */
+    private fun show(p: WolvyPlayer) {
+        val wasOutput = p.isOutput(this)
+        if (!wasOutput) p.takeOutput(this)
+        bind(p)
+        if (!wasOutput || exoView.player !== p.exo) {
+            // Another view may have the picture: draw it here again.
+            exoView.player = null
+            exoView.player = p.exo
+        }
+        if (isAttachedToWindow) protect(p)
+    }
+
+    /** The view that showed the video went away and this one, on screen, takes over. */
+    internal fun takeOutputBack(p: WolvyPlayer) {
+        if (player === p) show(p)
+    }
+
+    /** On screen now: attached, in a visible window. */
+    internal val isShowing: Boolean get() = isAttachedToWindow && windowVisibility == VISIBLE
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        player?.let { protect(it) }
+        val p = player ?: return
+        bind(p)
+        // Back on a window while no other view shows the video (a layout change, say): show it.
+        if (p.outputFreeFor(this)) show(p) else protect(p)
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        val p = player ?: return
+        // Back in front (from a fullscreen Activity of its own, say) while the view that showed
+        // the video is gone or hidden: this one shows it again.
+        if (visibility == VISIBLE && isAttachedToWindow && !p.isOutput(this) && p.outputFreeFor(this)) show(p)
     }
 
     override fun onDetachedFromWindow() {
-        player?.setProtection(this, false)
+        player?.let { p ->
+            p.setProtection(this, false)
+            // Off the screen (its Activity may be gone): the player must not keep this view.
+            unbind(p)
+        }
         guard.disable()
         protectedWindow = false
         main.removeCallbacks(moveWatermark)
         super.onDetachedFromWindow()
     }
 
-    private fun protect(p: WolvyPlayer) {
+    private fun protect(p: WolvyPlayer): Boolean {
         protectedWindow = guard.enable()
         if (protectedWindow) {
             p.setProtection(this, true)
         } else {
-            p.failFromView(WolvyError(WolvyError.Code.PLAYBACK_ERROR,
-                "Screen protection could not be turned on, so the video does not play.",
-                "screen_protection_unavailable"))
+            p.setProtection(this, false)
+            // Only the view the video is drawn in stops playback; another view of the player
+            // that could not protect its window shows nothing of it.
+            if (p.isOutput(this)) {
+                p.failFromView(WolvyError(WolvyError.Code.PLAYBACK_ERROR,
+                    "Screen protection could not be turned on, so the video does not play.",
+                    WolvyPlayer.SCREEN_PROTECTION_UNAVAILABLE))
+            }
         }
+        return protectedWindow
+    }
+
+    /** [WolvyPlayer.retry] after a screen-protection error: check the window again. */
+    internal fun recheckProtection() {
+        val p = player ?: return
+        val ok = isAttachedToWindow && protect(p)
+        // Still not protected: show the error again (the tap that asked hid it).
+        if (!ok) p.lastError?.let { events.onError(it) }
     }
 
     // ---- look: colour, chapters, watermark ----------------------------------------------

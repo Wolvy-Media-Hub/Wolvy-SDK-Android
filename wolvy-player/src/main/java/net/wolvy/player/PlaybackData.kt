@@ -1,7 +1,10 @@
 package net.wolvy.player
 
+import net.wolvy.player.internal.LicenceSigner
+import net.wolvy.player.internal.WolvyHttp
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 import java.net.URLEncoder
 
 /**
@@ -17,7 +20,7 @@ public class PlaybackData internal constructor(
     public val licenceTokenTtlSeconds: Int,
     /** Where the Widevine licence is requested, with the token. */
     internal val licenceUrl: String,
-    /** The media server, e.g. "25001". */
+    /** The media server, e.g. "25001": letters, digits and hyphens, at most 63. */
     public val serverId: String,
     internal val cdnToken: String?,
     internal val cdnExpires: Long?,
@@ -35,16 +38,29 @@ public class PlaybackData internal constructor(
     public val appOnly: Boolean,
     /**
      * The app proved itself to Wolvy (app protection): it is treated like Wolvy Player, and its
-     * licence requests carry [licenceHeaders].
+     * licence requests are signed with its device key.
      */
     public val attested: Boolean = false,
-    /** Sent with every licence request of a proven app: the licence signature made with its app key. */
+    /** Sent as they are with every licence request (a custom source's own headers). */
     internal val licenceHeaders: Map<String, String>,
     /** A download or a renewal (`purpose` download or renew): what Wolvy granted. */
     internal val offline: OfflineGrant?,
     /** A download: what the phone keeps to play it offline (no tokens). */
     internal val meta: JSONObject?,
+    /** A proven app: signs each licence request, with the app key the licence token was issued to. */
+    internal val licenceSigner: LicenceSigner? = null,
 ) {
+    init {
+        if (!validServerId(serverId)) {
+            throw WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The playback answer names no valid media server.", "bad_answer")
+        }
+        // Values that go into request headers must not be able to add a line of their own.
+        val headerValues = listOfNotNull(cdnToken, sessionId) + licenceHeaders.keys + licenceHeaders.values
+        if (headerValues.any { !WolvyHttp.headerSafe(it) }) {
+            throw WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The playback answer has a value that cannot be sent.", "bad_answer")
+        }
+    }
+
     /** For a custom [PlaybackSource]; most build it with [fromJson]. */
     public constructor(
         sessionId: String?,
@@ -71,12 +87,16 @@ public class PlaybackData internal constructor(
         null, null,
     )
 
-    /** The same data with the licence signature of a proven app. */
-    internal fun withLicenceHeaders(headers: Map<String, String>): PlaybackData = PlaybackData(
+    /** The same data, its licence requests signed by a proven app. */
+    internal fun withLicenceSigner(signer: LicenceSigner): PlaybackData = PlaybackData(
         sessionId, licenceToken, licenceTokenTtlSeconds, licenceUrl, serverId, cdnToken, cdnExpires, poster,
-        duration, captions, chapters, moments, playerColor, viewerId, watermark, appOnly, attested, headers,
-        offline, meta,
+        duration, captions, chapters, moments, playerColor, viewerId, watermark, appOnly, attested, licenceHeaders,
+        offline, meta, signer,
     )
+
+    /** The headers of one licence request with [body] (the DRM key request): static, then signed. */
+    internal fun licenceRequestHeaders(body: ByteArray): Map<String, String> =
+        licenceHeaders + (licenceSigner?.headers(body) ?: emptyMap())
 
     /** The `offline` object of a download or renewal answer. Times in Unix seconds. */
     internal class OfflineGrant(
@@ -89,7 +109,7 @@ public class PlaybackData internal constructor(
         val devicesUsed: Int,
     )
 
-    /** Headers for every request to the CDN. */
+    /** Headers for requests to the CDN ([isCdnHost]) only. */
     internal val cdnHeaders: Map<String, String>
         get() = buildMap {
             if (!cdnToken.isNullOrEmpty()) {
@@ -115,6 +135,32 @@ public class PlaybackData internal constructor(
 
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
+        private val SERVER_ID = Regex("^[A-Za-z0-9-]{1,63}$")
+
+        /** A media server id is one DNS label: it becomes `{id}.wolvy-cdn.net`. */
+        internal fun validServerId(id: String): Boolean = SERVER_ID.matches(id)
+
+        /**
+         * Whether a request goes to Wolvy's CDN (https, a host under `.wolvy-cdn.net`): only those
+         * requests carry the CDN headers, whatever addresses a manifest names.
+         */
+        internal fun isCdnHost(scheme: String?, host: String?): Boolean =
+            scheme.equals("https", ignoreCase = true) && host != null && host.lowercase().endsWith(".$CDN_DOMAIN")
+
+        internal fun isCdnUrl(url: String): Boolean {
+            val u = try { URI(url) } catch (e: Exception) { return false }
+            return isCdnHost(u.scheme, u.host)
+        }
+
+        /** True when [v] (a JSON value, nested objects and arrays included) holds no NaN or infinite number. */
+        internal fun finiteJson(v: Any?): Boolean = when (v) {
+            is Double -> v.isFinite()
+            is Float -> v.isFinite()
+            is JSONObject -> v.keys().asSequence().all { finiteJson(v.opt(it)) }
+            is JSONArray -> (0 until v.length()).all { finiteJson(v.opt(it)) }
+            else -> true
+        }
+
         /**
          * Reads an answer of the playback endpoint (`app_render_video`, or `mobile_render_video`
          * for Wolvy Player). [apiBase] is where the licence proxy lives.
@@ -128,6 +174,9 @@ public class PlaybackData internal constructor(
             val server = json.optString("server_id")
             if (token.isEmpty() || server.isEmpty()) {
                 throw WolvyError(WolvyError.Code.FAILED, "The playback answer has no licence token or media server.", "bad_answer")
+            }
+            if (!validServerId(server)) {
+                throw WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The playback answer names no valid media server.", "bad_answer")
             }
             return parse(json, token, "${apiBase.trimEnd('/')}/process_videos/widevine?token=${enc(token)}", server)
         }
@@ -174,16 +223,19 @@ public class PlaybackData internal constructor(
                 cdnToken = if (local) null else json.optString("cdn_token").ifEmpty { null },
                 cdnExpires = if (!local && json.has("cdn_exp") && !json.isNull("cdn_exp")) json.optLong("cdn_exp") else null,
                 poster = json.optString("poster").ifEmpty { null },
-                duration = json.optString("duration").toDoubleOrNull()?.takeIf { it > 0 },
+                duration = json.optString("duration").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 },
                 captions = list(json.optJSONArray("captions")) {
                     val lang = it.optString("language_code")
                     if (lang.isEmpty()) null else CaptionTrack(lang, it.optString("label").ifEmpty { lang })
                 },
                 chapters = list(json.optJSONArray("chapters")) {
-                    Chapter(it.optDouble("start", 0.0), it.optDouble("end", 0.0), it.optString("title"))
+                    val start = it.optDouble("start", 0.0)
+                    val end = it.optDouble("end", 0.0)
+                    if (start.isFinite() && end.isFinite()) Chapter(start, end, it.optString("title")) else null
                 }.sortedBy { it.start },
                 moments = list(json.optJSONArray("moments")) {
-                    Moment(it.optDouble("timestamp", 0.0), it.optString("label"))
+                    val at = it.optDouble("timestamp", 0.0)
+                    if (at.isFinite()) Moment(at, it.optString("label")) else null
                 },
                 playerColor = color(json.optString("player_color")),
                 viewerId = json.optString("viewer_id").ifEmpty { null },
@@ -198,7 +250,14 @@ public class PlaybackData internal constructor(
                 licenceHeaders = emptyMap(),
                 offline = grant,
                 meta = if (grant == null) null else JSONObject().also { m ->
-                    META_FIELDS.forEach { f -> if (json.has(f)) m.put(f, json.get(f)) }
+                    META_FIELDS.forEach { f ->
+                        val v = json.opt(f) ?: return@forEach
+                        // Kept on the phone as JSON, which has no NaN or infinity.
+                        if (!finiteJson(v)) {
+                            throw WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The download answer has a number that is not valid.", "bad_answer")
+                        }
+                        m.put(f, v)
+                    }
                 },
             )
         }

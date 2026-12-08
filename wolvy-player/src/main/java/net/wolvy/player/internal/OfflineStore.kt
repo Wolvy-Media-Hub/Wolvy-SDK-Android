@@ -15,7 +15,7 @@ internal class OfflineRecord(
     val accountId: Long,
     /** The last viewer token that allowed downloads: used again for a renewal while it is valid. */
     var viewerToken: String,
-    /** The server's row (`offline_licences.id`). */
+    /** The download's id on Wolvy. */
     val downloadId: Long,
     /** Signs this download's reports (`app_offline_sync`). Derived by the server, given only here. */
     val reportKey: String,
@@ -51,6 +51,9 @@ internal class OfflineRecord(
     class SchemeRecord(val uuid: String, val mimeType: String?, val data: ByteArray)
 
     val active: Boolean get() = status == STATUS_ACTIVE
+
+    /** The viewer this download was made for (Wolvy's `viewer_id` in the download's answer). */
+    val viewerId: String? get() = meta.optString("viewer_id").ifEmpty { null }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("video_id", videoId)
@@ -196,6 +199,17 @@ internal class OfflineStore(dir: File) {
     /** Changes a record in place and saves; returns false when it is no longer kept. */
     @Synchronized fun update(record: OfflineRecord, change: (OfflineRecord) -> Unit): Boolean {
         if (records[keyOf(record)] !== record) return false
+        change(record)
+        save()
+        return true
+    }
+
+    /**
+     * [update], only while [record] is still the active download of its video: not removed
+     * ([markDeleted]) or revoked meanwhile. Returns false otherwise, and changes nothing.
+     */
+    @Synchronized fun updateIfActive(record: OfflineRecord, change: (OfflineRecord) -> Unit): Boolean {
+        if (records[keyOf(record)] !== record || !record.active) return false
         change(record)
         save()
         return true

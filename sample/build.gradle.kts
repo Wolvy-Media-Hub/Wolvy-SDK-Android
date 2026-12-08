@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// App protection tests (phase 5) need the sample installed from Google Play under an app that is
-// set up in Play Console: -PsampleAppId=net.wolvy.spike.attest -PsampleVersionCode=N
+// App protection tests need the sample installed from Google Play under an app that is
+// set up in Play Console: -PsampleAppId=<package> -PsampleVersionCode=N
 // -PuploadKeyProps=/path/upload.properties (storeFile, storePassword, keyAlias, keyPassword; kept
 // outside the repository) for `bundleRelease`. Without them: the usual sample, debug-signed.
 val uploadProps = (findProperty("uploadKeyProps") as String?)?.let { path ->

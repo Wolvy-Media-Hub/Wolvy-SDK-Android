@@ -69,4 +69,53 @@ class PlaybackDataTest {
         val e = assertThrows(WolvyError::class.java) { PlaybackData.fromJson(JSONObject("""{"server_id":"1"}""")) }
         assertEquals(WolvyError.Code.FAILED, e.code)
     }
+
+    @Test fun aMediaServerIdMustBeOneDnsLabel() {
+        for (bad in listOf("evil.example.com/x", "a.b", "25001:443", "x/y", "-".repeat(64), "a b", "25001\r\nX: 1")) {
+            val e = assertThrows(bad, WolvyError::class.java) {
+                PlaybackData.fromJson(JSONObject().put("token", "t").put("server_id", bad))
+            }
+            assertEquals(WolvyError.Code.PLAYBACK_ERROR, e.code)
+            assertEquals("bad_answer", e.reason)
+        }
+        assertEquals("edge-7", PlaybackData.fromJson(JSONObject("""{"token":"t","server_id":"edge-7"}""")).serverId)
+    }
+
+    @Test fun headerValuesFromTheAnswerCannotAddLines() {
+        for (field in listOf("cdn_token", "session_id")) {
+            val e = assertThrows(field, WolvyError::class.java) {
+                PlaybackData.fromJson(JSONObject().put("token", "t").put("server_id", "1").put(field, "ok\r\nX-Injected: 1"))
+            }
+            assertEquals("bad_answer", e.reason)
+        }
+    }
+
+    @Test fun cdnHeadersGoToTheCdnOnly() {
+        assertTrue(PlaybackData.isCdnHost("https", "25001.wolvy-cdn.net"))
+        assertTrue(PlaybackData.isCdnHost("HTTPS", "A.B.Wolvy-CDN.net"))
+        assertFalse(PlaybackData.isCdnHost("http", "25001.wolvy-cdn.net"))
+        assertFalse(PlaybackData.isCdnHost("https", "wolvy-cdn.net.evil.example"))
+        assertFalse(PlaybackData.isCdnHost("https", "evilwolvy-cdn.net"))
+        assertFalse(PlaybackData.isCdnHost("https", null))
+        assertTrue(PlaybackData.isCdnUrl("https://25001.wolvy-cdn.net/42/vid_1/dash/manifest.mpd?token=x"))
+        assertFalse(PlaybackData.isCdnUrl("https://example.com/seg.m4s"))
+    }
+
+    @Test fun nonFiniteNumbersAreNotKept() {
+        assertTrue(PlaybackData.finiteJson(JSONObject("""{"a":[1,2.5,{"b":3}],"c":"NaN"}""")))
+        assertFalse(PlaybackData.finiteJson(Double.NaN))
+        assertFalse(PlaybackData.finiteJson(Double.POSITIVE_INFINITY))
+        // org.json on the JVM refuses to hold NaN, so a JSONObject that answers one stands in for Android's.
+        assertFalse(PlaybackData.finiteJson(JSONObject().put("nested", NaNAt("""{"duration":1}""", "duration"))))
+        val answer = NaNAt("""{"token":"t","server_id":"1","duration":"1","offline":{"download_id":1,"report_key":"k"}}""", "duration")
+        assertEquals("bad_answer", assertThrows(WolvyError::class.java) { PlaybackData.fromJson(answer) }.reason)
+        assertNull(PlaybackData.fromJson(JSONObject("""{"token":"t","server_id":"1","duration":"Infinity"}""")).duration)
+    }
+}
+
+/** A JSON object whose [field] reads as NaN (as Android's org.json can parse it), once built. */
+private class NaNAt(json: String, private val field: String) : JSONObject(json) {
+    // Still false while JSONObject's constructor parses (it reads keys back to find duplicates).
+    private var armed = true
+    override fun opt(key: String?): Any? = if (armed && key == field) Double.NaN else super.opt(key)
 }

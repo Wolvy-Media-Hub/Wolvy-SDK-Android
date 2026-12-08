@@ -54,6 +54,20 @@ internal object OfflineRules {
     /** At most this many plays per download and downloads per report (the server's limits). */
     const val SYNC_MAX_PLAYS: Int = 200
     const val SYNC_MAX_DOWNLOADS: Int = 50
+
+    /**
+     * Whether [viewerToken] is for the viewer a download was made for ([storedViewerId], the
+     * viewer id Wolvy answered with the download). Compared as Wolvy compares a download's viewer:
+     * ASCII letters in either case. A token that names no viewer, or a download without one, is
+     * never a match: the video then streams.
+     */
+    fun sameViewer(viewerToken: String, storedViewerId: String?): Boolean {
+        if (storedViewerId.isNullOrEmpty()) return false
+        val vid = TokenClaims.viewerId(viewerToken) ?: return false
+        return asciiLower(vid) == asciiLower(storedViewerId)
+    }
+
+    private fun asciiLower(s: String) = String(CharArray(s.length) { i -> s[i].let { c -> if (c in 'A'..'Z') c + 32 else c } })
 }
 
 /** One play of a downloaded video, kept on the phone until it is reported. Times in Unix seconds. */
@@ -111,6 +125,20 @@ internal object TokenClaims {
             is Number -> dl.toDouble() >= 1
             else -> false
         }
+    }
+
+    /**
+     * The viewer a viewer token names (claim `vid`), as text the way Wolvy's server reads it (a
+     * whole number becomes its digits); null when the token names none.
+     */
+    fun viewerId(viewerToken: String): String? {
+        val id = when (val v = payload(viewerToken)?.opt("vid")) {
+            is String -> v
+            is Int, is Long, is java.math.BigInteger -> v.toString()
+            is Number -> v.toDouble().takeIf { it.isFinite() && it == Math.floor(it) && Math.abs(it) < 1e15 }?.toLong()?.toString()
+            else -> null
+        }
+        return id?.takeIf { it.isNotEmpty() }
     }
 
     /** The token's `exp` (Unix seconds), or null. */

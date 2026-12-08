@@ -24,12 +24,12 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * Phase 5, spike A: can a customer's app ask for a Play Integrity verdict under Wolvy's Cloud
+ * A test app: can a customer's app ask for a Play Integrity verdict under Wolvy's Cloud
  * project (Wolvy Player's, 406707116001), and can Wolvy decode it with the package filled in?
  *
  * The app asks for a token (Standard, or Classic) and shows a report: the package, its signing
- * certificate, the request hash or nonce and the token. The report goes to Wolvy's Mac, where
- * tools/decode-integrity.mjs decodes it with the project's service account.
+ * certificate, the request hash or nonce and the token. tools/decode-integrity.mjs decodes the
+ * report with the project's service account.
  *
  * Not the SDK. Nothing is sent anywhere by this app except to Google Play services.
  */
@@ -105,7 +105,7 @@ class MainActivity : AppCompatActivity() {
     private fun runStandard() {
         val project = projectNumber()
         val challenge = randomHex(32)
-        // The string the design binds the proof to (phase-5-attestation.md, 2.2).
+        // The string the proof is bound to.
         val bound = "wolvy-attest|1|$challenge|spike|android|$packageName"
         val requestHash = sha256(bound.toByteArray()).hex()
         val head = deviceLines() + listOf("type=standard", "project=${project ?: "linked"}", "challenge=$challenge", "bound=$bound", "request_hash=$requestHash")
@@ -131,7 +131,7 @@ class MainActivity : AppCompatActivity() {
     private fun runClassic() {
         val project = projectNumber()
         val challenge = randomHex(32)
-        // As the design does it (phase-5-attestation.md, 2.2): nonce = base64url(SHA-256(bound)), unpadded.
+        // nonce = base64url(SHA-256(bound)), unpadded.
         val bound = "wolvy-attest|1|$challenge|spike|android|$packageName"
         val nonce = Base64.encodeToString(sha256(bound.toByteArray()), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         val head = deviceLines() + listOf("type=classic", "project=${project ?: "linked"}", "challenge=$challenge", "bound=$bound", "nonce=$nonce")
@@ -198,7 +198,7 @@ class MainActivity : AppCompatActivity() {
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
     companion object {
-        /** Wolvy Player's Cloud project (public identifier, as in Wolvy-Player-Mobile-App). */
+        /** Wolvy Player's Cloud project (a public identifier, in Wolvy Player's own app). */
         const val DEFAULT_PROJECT = "406707116001"
     }
 }
