@@ -9,7 +9,7 @@ import java.net.URLEncoder
  *
  * A custom [PlaybackSource] builds it with [fromJson] from an answer of the same shape.
  */
-public class PlaybackData(
+public class PlaybackData internal constructor(
     /** The playback session. Sent on every media request (X-CDN-Session), and back when asking again. */
     public val sessionId: String?,
     /** The licence token, valid [licenceTokenTtlSeconds] seconds. Not readable outside the SDK, so it cannot end up in an app's logs. */
@@ -39,12 +39,54 @@ public class PlaybackData(
      */
     public val attested: Boolean = false,
     /** Sent with every licence request of a proven app: the licence signature made with its app key. */
-    internal val licenceHeaders: Map<String, String> = emptyMap(),
+    internal val licenceHeaders: Map<String, String>,
+    /** A download or a renewal (`purpose` download or renew): what Wolvy granted. */
+    internal val offline: OfflineGrant?,
+    /** A download: what the phone keeps to play it offline (no tokens). */
+    internal val meta: JSONObject?,
 ) {
+    /** For a custom [PlaybackSource]; most build it with [fromJson]. */
+    public constructor(
+        sessionId: String?,
+        licenceToken: String,
+        licenceTokenTtlSeconds: Int,
+        licenceUrl: String,
+        serverId: String,
+        cdnToken: String?,
+        cdnExpires: Long?,
+        poster: String?,
+        duration: Double?,
+        captions: List<CaptionTrack>,
+        chapters: List<Chapter>,
+        moments: List<Moment>,
+        playerColor: Int?,
+        viewerId: String?,
+        watermark: WatermarkConfig,
+        appOnly: Boolean,
+        attested: Boolean = false,
+        licenceHeaders: Map<String, String> = emptyMap(),
+    ) : this(
+        sessionId, licenceToken, licenceTokenTtlSeconds, licenceUrl, serverId, cdnToken, cdnExpires, poster,
+        duration, captions, chapters, moments, playerColor, viewerId, watermark, appOnly, attested, licenceHeaders,
+        null, null,
+    )
+
     /** The same data with the licence signature of a proven app. */
     internal fun withLicenceHeaders(headers: Map<String, String>): PlaybackData = PlaybackData(
         sessionId, licenceToken, licenceTokenTtlSeconds, licenceUrl, serverId, cdnToken, cdnExpires, poster,
         duration, captions, chapters, moments, playerColor, viewerId, watermark, appOnly, attested, headers,
+        offline, meta,
+    )
+
+    /** The `offline` object of a download or renewal answer. Times in Unix seconds. */
+    internal class OfflineGrant(
+        val downloadId: Long,
+        val seconds: Long,
+        val expiresAt: Long,
+        val tier: String?,
+        val reportKey: String,
+        val devicesLimit: Int,
+        val devicesUsed: Int,
     )
 
     /** Headers for every request to the CDN. */
@@ -87,15 +129,50 @@ public class PlaybackData(
             if (token.isEmpty() || server.isEmpty()) {
                 throw WolvyError(WolvyError.Code.FAILED, "The playback answer has no licence token or media server.", "bad_answer")
             }
+            return parse(json, token, "${apiBase.trimEnd('/')}/process_videos/widevine?token=${enc(token)}", server)
+        }
+
+        /** The fields of a download's answer the phone keeps: no token, no session, no report key. */
+        private val META_FIELDS = listOf(
+            "title", "poster", "server_id", "duration", "captions", "chapters", "moments", "player_color",
+            "viewer_id", "watermark", "app_only_l3", "attested",
+        )
+
+        /**
+         * What a downloaded video plays with: the kept metadata, no licence token (the licence is
+         * stored on the phone) and no CDN token (the media is read from the download cache).
+         */
+        internal fun local(meta: JSONObject): PlaybackData =
+            parse(meta, licenceToken = "", licenceUrl = "", server = meta.optString("server_id"), local = true)
+
+        private fun parse(json: JSONObject, licenceToken: String, licenceUrl: String, server: String, local: Boolean = false): PlaybackData {
             val wm = json.optJSONObject("watermark")
+            val off = if (local) null else json.optJSONObject("offline")
+            val grant = off?.let {
+                val id = it.optLong("download_id")
+                val key = it.optString("report_key")
+                if (id <= 0 || key.isEmpty()) {
+                    throw WolvyError(WolvyError.Code.FAILED, "The download answer has no download id or report key.", "bad_answer")
+                }
+                val devices = it.optJSONObject("devices")
+                OfflineGrant(
+                    downloadId = id,
+                    seconds = it.optLong("seconds"),
+                    expiresAt = it.optLong("expires_at"),
+                    tier = it.optString("tier").ifEmpty { null },
+                    reportKey = key,
+                    devicesLimit = devices?.optInt("limit") ?: 0,
+                    devicesUsed = devices?.optInt("used") ?: 0,
+                )
+            }
             return PlaybackData(
-                sessionId = json.optString("session_id").ifEmpty { null },
-                licenceToken = token,
+                sessionId = if (local) null else json.optString("session_id").ifEmpty { null },
+                licenceToken = licenceToken,
                 licenceTokenTtlSeconds = json.optInt("expires_in", 300).takeIf { it > 0 } ?: 300,
-                licenceUrl = "${apiBase.trimEnd('/')}/process_videos/widevine?token=${enc(token)}",
+                licenceUrl = licenceUrl,
                 serverId = server,
-                cdnToken = json.optString("cdn_token").ifEmpty { null },
-                cdnExpires = if (json.has("cdn_exp") && !json.isNull("cdn_exp")) json.optLong("cdn_exp") else null,
+                cdnToken = if (local) null else json.optString("cdn_token").ifEmpty { null },
+                cdnExpires = if (!local && json.has("cdn_exp") && !json.isNull("cdn_exp")) json.optLong("cdn_exp") else null,
                 poster = json.optString("poster").ifEmpty { null },
                 duration = json.optString("duration").toDoubleOrNull()?.takeIf { it > 0 },
                 captions = list(json.optJSONArray("captions")) {
@@ -118,6 +195,11 @@ public class PlaybackData(
                 ),
                 appOnly = json.optBoolean("app_only_l3"),
                 attested = json.optBoolean("attested"),
+                licenceHeaders = emptyMap(),
+                offline = grant,
+                meta = if (grant == null) null else JSONObject().also { m ->
+                    META_FIELDS.forEach { f -> if (json.has(f)) m.put(f, json.get(f)) }
+                },
             )
         }
 
