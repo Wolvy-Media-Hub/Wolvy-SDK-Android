@@ -5,7 +5,7 @@
 Plays Wolvy's DRM-protected video (DASH and Widevine, through Media3) in your own Android app, with the viewer watermark, screen-capture protection and the account's quality rules, and with the same methods and events as Wolvy's web Player API.
 
 - Android 7.0 (API 24) and later.
-- Your app's package name must be on your account's **Allowed apps** (Wolvy dashboard → Settings → Protection). An empty list lets no app play.
+- Your app's package name must be on your account's **Allowed apps** (Wolvy dashboard → Settings → Apps). An empty list lets no app play.
 - The viewer token is made on **your server**: `POST /v1/videos/{id}/playback-tokens` on the Developer API, or `signViewerToken` in the [PHP](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-PHP) and [Node.js](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-Node) SDKs. Nothing secret goes into the app.
 
 ## Install
@@ -71,7 +71,7 @@ Create, call and release the player on the main thread.
 
 ## App protection
 
-Set it up once per app in the dashboard (Settings → Protection → Allowed apps → Protection):
+Set it up once per app in the dashboard (Settings → Apps → Allowed apps → Protection):
 1. paste the SHA-256 of the app signing key from Play Console;
 2. upload Wolvy's key in Play Console (Play Integrity API → Classic requests → Response encryption → "Manage and download my response encryption keys");
 3. upload the `.enc` file Play Console gives back.

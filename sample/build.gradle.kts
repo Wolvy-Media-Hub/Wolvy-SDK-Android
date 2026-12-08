@@ -17,7 +17,7 @@ android {
     namespace = "net.wolvy.player.sample"
     compileSdk = 36
     defaultConfig {
-        // Add this id to the test account's Allowed apps (Settings → Protection).
+        // Add this id to the test account's Allowed apps (Settings → Apps).
         applicationId = (findProperty("sampleAppId") as String?) ?: "net.wolvy.player.sample"
         minSdk = 24
         targetSdk = 36
