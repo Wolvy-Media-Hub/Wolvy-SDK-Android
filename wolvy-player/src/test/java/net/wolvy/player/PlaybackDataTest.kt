@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackDataTest {
-    /** The shape app_render_video answers (Wolvy-Video-APIs/app_render_video.php). */
+    /** The shape the app playback endpoint answers. */
     private val answer = JSONObject("""
         {"status":"success","platform":"sdk","session_id":"0123456789abcdef0123456789abcdef",
          "token":"lic.tok/en+","expires_in":300,"poster":"https://img/p.jpg","server_id":"25001","duration":"613.4",

@@ -12,7 +12,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
- * App protection (SDK plan phase 5): proves this app to Wolvy with the customer's own Play
+ * App protection: proves this app to Wolvy with the customer's own Play
  * Integrity, and keeps the app key Wolvy gives back. With the key, app_render_video and the
  * licence requests are signed, and Wolvy treats the app like Wolvy Player.
  *

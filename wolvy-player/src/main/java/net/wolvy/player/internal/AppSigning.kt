@@ -5,9 +5,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * The strings and signatures of app protection, exactly as Wolvy's server makes them
- * (Wolvy-Backend's app_protection.php and sdk_app_key.php). Pure functions; the unit tests check
- * them against values the server's PHP gave.
+ * The strings and signatures of app protection, exactly as Wolvy's server makes them.
+ * Pure functions; the unit tests check them against values the server gave.
  */
 internal object AppSigning {
     /** What the device proves: ties the proof to the server's challenge, the account and the app. */
