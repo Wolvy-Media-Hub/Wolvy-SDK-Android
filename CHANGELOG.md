@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- **Offline downloads.** `WolvyDownloads` downloads a video (one rendition at or under a ceiling, 720p by default, with its audio and captions) into the app's private storage with a persistent Widevine licence, and `WolvyPlayer.load` plays the local copy with or without a connection (`preferDownload = false` streams). Wolvy decides who may download: the account's offline setting (Multi-DRM plans), `allow_download` in the viewer token, proven apps only (app protection), a device limit per viewer, and software-DRM phones only if the account allows them (480p at most).
+- The licence is fetched before any media, so a refusal costs no bandwidth. Licences count from the download and are renewed by the SDK when the phone is online and more than half of the time is used (each renewal is one licence at the DRM provider). `WolvyDownloads.tokenProvider` gives a fresh token for that.
+- `remove` deletes the files and the licence and tells Wolvy, which frees the device; revocations (dashboard, `DELETE /v1/viewers/{viewer_id}/downloads`, or the right ended) delete the files the next time the phone is online. No licence release request is sent.
+- Plays of downloaded videos are kept on the phone and reported to Wolvy's analytics (`app_offline_sync`), signed with the download's report key; a download itself is not a view.
+- Apps that download declare `WolvyDownloadService` (foreground service, `dataSync`) and its permissions; apps that only stream need nothing new. New download reasons: `offline_not_allowed`, `download_not_allowed`, `device_limit`, `download_not_supported`, `download_revoked`, `download_not_found`, `download_expired`, `storage_full`.
+- Depends on `androidx.media3:media3-database` 1.11.1 (the download index).
+
 ## 0.2.0
 
 - **App protection.** When the account sets up protection for the app (dashboard: Settings → Protection → Allowed apps → Protection), the app proves it is genuine before playback with the customer's own Google Play Integrity (a Classic request under the project linked in the app's Play Console). Wolvy answers a 6-hour app key, and the SDK signs `app_render_video` and every licence request with it. A proven app is treated like Wolvy Player: with App-Only on it plays on phones with software DRM too. Wolvy's checks are Wolvy Player's: installed from Google Play, no rooted phone, emulator or unlocked bootloader, and the signing certificate the customer listed.

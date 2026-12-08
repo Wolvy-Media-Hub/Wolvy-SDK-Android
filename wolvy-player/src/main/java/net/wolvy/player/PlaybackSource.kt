@@ -69,22 +69,39 @@ public class AppRenderVideoSource internal constructor(
         val KEY_REFUSED = setOf("app_key_expired", "app_key_invalid")
     }
 
-    override fun fetch(video: WolvyVideo, sessionId: String?): PlaybackData =
+    override fun fetch(video: WolvyVideo, sessionId: String?): PlaybackData = withKeyRetry { once(video, sessionId, null) }
+
+    /**
+     * What a download or a renewal sends besides the playback fields (offline downloads):
+     * [purpose] `download` or `renew`, the install id, the rendition's [height] (a new Android
+     * download) and the server's [downloadId] (a renewal, or a download that continues).
+     */
+    internal class OfflineAsk(val purpose: String, val deviceId: String, val height: Int?, val downloadId: Long?)
+
+    /** A download or a renewal. Only a proven app gets one (`attestation_required` otherwise). */
+    internal fun fetchOffline(video: WolvyVideo, ask: OfflineAsk): PlaybackData = withKeyRetry { once(video, null, ask) }
+
+    /** The SDK's headers on every call to Wolvy, for the offline report (`app_offline_sync`). */
+    internal fun baseHeaders(): Map<String, String> =
+        mapOf("X-Wolvy-Platform" to "android", "X-Wolvy-App-Id" to appId, "X-Wolvy-SDK" to sdk)
+
+    internal val api: String get() = apiBase
+
+    private fun withKeyRetry(call: () -> PlaybackData): PlaybackData =
         try {
-            once(video, sessionId)
+            call()
         } catch (e: WolvyError) {
             // Wolvy no longer takes the app key: prove the app again, once.
             if (attestor == null || e.reason !in KEY_REFUSED) throw e
             attestor.invalidate()
-            once(video, sessionId)
+            call()
         }
 
-    private fun once(video: WolvyVideo, sessionId: String?): PlaybackData {
+    private fun once(video: WolvyVideo, sessionId: String?, ask: OfflineAsk?): PlaybackData {
         val key = attestor?.keyFor(video.accountId)
         val headers = buildMap {
-            put("X-Wolvy-Platform", "android")
-            put("X-Wolvy-App-Id", appId)
-            put("X-Wolvy-SDK", sdk)
+            putAll(baseHeaders())
+            if (ask != null) put("X-Wolvy-Device", ask.deviceId)
             if (key != null) {
                 val ts = clock()
                 put("X-Wolvy-App-Key-Id", key.keyId)
@@ -97,6 +114,11 @@ public class AppRenderVideoSource internal constructor(
             put("video_id", video.videoId)
             put("vt", video.viewerToken)
             if (!sessionId.isNullOrEmpty()) put("session_id", sessionId)
+            if (ask != null) {
+                put("purpose", ask.purpose)
+                ask.height?.let { put("height", it.toString()) }
+                ask.downloadId?.let { put("download_id", it.toString()) }
+            }
         }
         val answer = WolvyHttp.postForm("${apiBase.trimEnd('/')}/app_render_video", headers, form)
         val json = answer.json
