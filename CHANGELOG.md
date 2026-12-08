@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.3.0
+## 1.0.0
 
+- **The first stable release.** From here the public API follows semantic versioning: nothing breaks before 2.0.0.
 - **Offline downloads.** `WolvyDownloads` downloads a video (one rendition at or under a ceiling, 720p by default, with its audio and captions) into the app's private storage with a persistent Widevine licence, and `WolvyPlayer.load` plays the local copy with or without a connection (`preferDownload = false` streams). Wolvy decides who may download: the account's offline setting (Multi-DRM plans), `allow_download` in the viewer token, proven apps only (app protection), a device limit per viewer, and software-DRM phones only if the account allows them (480p at most).
 - The licence is fetched before any media, so a refusal costs no bandwidth. Licences count from the download and are renewed by the SDK when the phone is online and more than half of the time is used (each renewal is one licence at the DRM provider). `WolvyDownloads.tokenProvider` gives a fresh token for that.
 - `remove` deletes the files and the licence and tells Wolvy, which frees the device; revocations (dashboard, `DELETE /v1/viewers/{viewer_id}/downloads`, or the right ended) delete the files the next time the phone is online. No licence release request is sent.
