@@ -213,8 +213,8 @@ internal class AppAttestor(
             val keyId = j.optString("key_id")
             val expires = j.optLong("expires_at", 0)
             val ttl = j.optLong("ttl", 0)
-            // Only a key id for this device key, and no secret in the answer: anything else (an
-            // older server) plays unproven.
+            // Only a key id for this device key, and no secret in the answer: anything else plays
+            // unproven.
             if (j.has("key") || ttl <= 0 || !validKeyId(keyId, deviceKey, expires)) {
                 throw Unproven("unexpected app key answer", AGAIN_FAILED)
             }

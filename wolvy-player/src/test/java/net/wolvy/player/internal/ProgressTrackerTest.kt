@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The same numbers as the web player (worker.js progress()/tick()). */
+/** The same numbers as the web player. */
 class ProgressTrackerTest {
     @Test fun continuousPlaybackMarksEverySecondOnce() {
         val p = ProgressTracker()

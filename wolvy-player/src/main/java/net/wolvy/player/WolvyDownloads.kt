@@ -335,12 +335,12 @@ public class WolvyDownloads private constructor(context: Context) {
             val height = rep.format.height
 
             // The licence holds one tier's key: when the rendition is in another tier than asked
-            // (a video without 720p, say), ask again for its height. The first row is replaced.
+            // (a video without 720p, say), ask again for its height. Wolvy replaces the first download.
             if (OfflineRules.tier(height) != asked.grant.tier) {
                 asked = ask(asked.video, AppRenderVideoSource.OfflineAsk("download", height, null))
                 granted = asked
             }
-            // Software DRM gets nothing unless the account allows it: don't spend a licence on it.
+            // Software DRM gets nothing unless the account allows it: stop before the licence request.
             if (softwareDrm && !TokenClaims.allowsSoftwareDrm(asked.data.licenceToken)) throw hardwareDrmRequired()
 
             val keys = ArrayList<StreamKey>()
@@ -406,7 +406,7 @@ public class WolvyDownloads private constructor(context: Context) {
             if (!Limits.survivable(e)) throw e
             val error = toError(e)
             Log.w(TAG, "download ${video.videoId}: $error")
-            // Wolvy holds a slot for the row it opened: tell it the download is gone.
+            // Wolvy counts the download it opened against the viewer's devices: tell it it is gone.
             granted?.let { a ->
                 store.put(failedRow(video, a))
                 sync()
@@ -422,7 +422,7 @@ public class WolvyDownloads private constructor(context: Context) {
     private fun hardwareDrmRequired() = WolvyError(WolvyError.Code.DEVICE_NOT_SUPPORTED,
         "Downloads need a device with hardware DRM.", "hardware_drm_required")
 
-    /** A deleted record for a row Wolvy opened but the phone never used: its report frees the slot. */
+    /** A deleted record for a download Wolvy opened but the phone never used: its report frees the device. */
     private fun failedRow(video: WolvyVideo, a: Asked) = OfflineRecord(
         video.videoId, video.accountId, a.video.viewerToken, a.grant.downloadId, a.grant.reportKey, 0, 0, 0,
         a.grant.tier, 0, "", emptyList(), null, emptyList(), null, null, null, JSONObject(),
@@ -617,7 +617,8 @@ public class WolvyDownloads private constructor(context: Context) {
     }
 
     /**
-     * Sends ended plays and deletions to Wolvy, signed per download with its report key. A play is stored once even if sent twice; a deletion frees the viewer's device slot.
+     * Sends ended plays and deletions to Wolvy, signed per download with its report key. A play
+     * is stored once even if sent twice; a deletion frees the viewer's device.
      * Every active download is in it, with or without plays: the answer gives each one's state, so
      * a revocation reaches the phone the next time it is online, not only at the next renewal.
      */

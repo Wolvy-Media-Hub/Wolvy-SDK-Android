@@ -8,7 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Offline downloads: renditions, renewal, the signed report (against the server's PHP) and token claims. */
+/** Offline downloads: renditions, renewal, the signed report (against Wolvy's server) and token claims. */
 class OfflineRulesTest {
 
     @Test fun tiersMatchThePackager() {

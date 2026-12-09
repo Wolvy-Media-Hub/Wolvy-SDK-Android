@@ -179,8 +179,8 @@ internal class OfflineMedia private constructor(context: Context) {
     }
 
     /**
-     * Removes a stored licence from this phone only (Android 10+). The device slot is freed by the
-     * report to Wolvy (see WolvyDownloads.report).
+     * Removes a stored licence from this phone only (Android 10+). The viewer's device is freed on
+     * Wolvy by the report (see WolvyDownloads.report).
      */
     fun removeLicence(keySetId: ByteArray) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return

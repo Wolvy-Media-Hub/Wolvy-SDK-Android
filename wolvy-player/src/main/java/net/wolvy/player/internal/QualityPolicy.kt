@@ -3,10 +3,9 @@ package net.wolvy.player.internal
 /**
  * Which heights a device is offered, and what the track selector may pick.
  *
- * Ported from Wolvy Player (PlayerScreen.tsx, onLoad and onVideoError). Software-DRM devices
- * (Widevine L2, L3) never receive the HD keys: the licence server leaves them out. So they are
- * offered SD heights only, capped at [SD_MAX_HEIGHT] from the very start, rather than failing
- * when the player picks HD. The licence server decides; this only avoids asking for keys the
+ * Ported from Wolvy Player. Software-DRM devices (Widevine L2, L3) never receive the HD keys:
+ * the licence server leaves them out. So they are offered SD heights only, capped at
+ * [SD_MAX_HEIGHT] from the very start, rather than failing when the player picks HD. The licence server decides; this only avoids asking for keys the
  * device will not get. A step-down after a DRM error does the same for any device.
  */
 internal class QualityPolicy(private val softwareDrm: Boolean) {

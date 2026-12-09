@@ -4,10 +4,10 @@ package net.wolvy.player.internal
 internal data class Cue(val start: Double, val end: Double, val text: String)
 
 /**
- * Minimal WebVTT parser, ported from Wolvy Player (PlayerScreen.tsx parseVTT): timed cues only;
- * the WEBVTT header, NOTE blocks and cue ids are skipped and inline tags (<v>, <b>, <i>…) are
- * removed. Hours are optional and a comma decimal separator is accepted. The SDK draws captions
- * itself because a sideloaded VTT track with DASH proved unreliable on Android.
+ * Minimal WebVTT parser, ported from Wolvy Player: timed cues only; the WEBVTT header, NOTE
+ * blocks and cue ids are skipped and inline tags (<v>, <b>, <i>…) are removed. Hours are
+ * optional and a comma decimal separator is accepted. The SDK draws captions itself because a
+ * sideloaded VTT track with DASH proved unreliable on Android.
  */
 internal object VttParser {
     private val TIMING = Regex(

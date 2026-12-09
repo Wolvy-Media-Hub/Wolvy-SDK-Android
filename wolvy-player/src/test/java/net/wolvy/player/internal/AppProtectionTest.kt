@@ -14,7 +14,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** App protection: the strings (against values from the server's PHP) and the attestor's flow. */
+/** App protection: the strings (against values Wolvy's server computed) and the attestor's flow. */
 class AppProtectionTest {
 
     // ---- The same strings as Wolvy's server ----
@@ -122,7 +122,7 @@ class AppProtectionTest {
 
     @Test fun anythingButAV4KeyIdForThisDeviceIsUnproven() {
         val answers = listOf(
-            // An older server: a v3 key with its secret.
+            // A key id of another form, with a secret.
             """{"status":"success","key_id":"3.1795309600.${"b".repeat(32)}","key":"k1","expires_at":1795309600,"ttl":21600}""",
             // A v4 key id, but a secret along with it.
             v4(extra = ""","key":"k1""""),

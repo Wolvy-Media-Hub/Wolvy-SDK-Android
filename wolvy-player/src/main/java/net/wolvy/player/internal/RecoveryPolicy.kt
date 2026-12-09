@@ -1,7 +1,7 @@
 package net.wolvy.player.internal
 
 /**
- * What to do when playback fails, ported from Wolvy Player (PlayerScreen.tsx onVideoError):
+ * What to do when playback fails, ported from Wolvy Player:
  *
  * 1. A DRM error while the licence token is still fresh, the first time: cap to SD and retry,
  *    with no reload. On a software-DRM device the licence holds the SD key but not the HD ones.

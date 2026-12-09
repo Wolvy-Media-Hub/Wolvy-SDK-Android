@@ -3,9 +3,9 @@ package net.wolvy.player.internal
 import kotlin.random.Random
 
 /**
- * Where the watermark goes inside the video, ported from Wolvy Player (PlayerScreen.tsx
- * wmPosition). Moving: a random spot, 2 to 78 % from the left and 4 to 85 % from the top, a new
- * one every [MOVE_EVERY_MS]. Static: a corner from the account's setting, 16 dp from the edges.
+ * Where the watermark goes inside the video, ported from Wolvy Player. Moving: a random spot,
+ * 2 to 78 % from the left and 4 to 85 % from the top, a new one every [MOVE_EVERY_MS]. Static: a
+ * corner from the account's setting, 16 dp from the edges.
  */
 internal object WatermarkPlacer {
     const val MOVE_EVERY_MS: Long = 5000
