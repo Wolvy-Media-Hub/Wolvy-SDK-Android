@@ -257,6 +257,8 @@ public class WolvyDownloads private constructor(context: Context) {
             DownloadService.sendSetStopReason(app, WolvyDownloadService::class.java, videoId, Download.STOP_REASON_NONE, false)
         } catch (e: IllegalStateException) {
             manager.setStopReason(videoId, Download.STOP_REASON_NONE)
+            // The manager starts paused and only the service resumes it: it is not running.
+            manager.resumeDownloads()
         }
     }
 
@@ -862,6 +864,8 @@ public class WolvyDownloads private constructor(context: Context) {
         } catch (e: IllegalStateException) {
             Log.i(TAG, "downloads: service not started from the background; downloading in the app")
             manager.addDownload(request)
+            // The manager starts paused and only the service resumes it: it is not running.
+            manager.resumeDownloads()
         }
     }
 
