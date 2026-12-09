@@ -7,4 +7,3 @@ dependencyResolutionManagement {
 }
 rootProject.name = "wolvy-sdk-android"
 include(":wolvy-player", ":sample")
-// spike/ is a separate Gradle project (an early test app), not part of this build.

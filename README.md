@@ -169,7 +169,7 @@ JDK 17, Android SDK 36:
 ./gradlew :wolvy-player:testDebugUnitTest :wolvy-player:assembleRelease :sample:assembleRelease
 ```
 
-`sample/` is a small app that plays the `embed_url` you paste and logs every event, with Download, Remove and List buttons for offline downloads; add `net.wolvy.player.sample` to a test account's Allowed apps. Downloads need a proven app: `-PsampleAppId=<a package set up in Play Console> -PsampleVersionCode=N -PuploadKeyProps=/path/upload.properties` and `:sample:bundleRelease` make a bundle for Play's internal testing. `spike/` is an early test app (a separate Gradle project).
+`sample/` is a small app that plays the `embed_url` you paste and logs every event, with Download, Remove and List buttons for offline downloads; add `net.wolvy.player.sample` to a test account's Allowed apps. Downloads need a proven app: `-PsampleAppId=<a package set up in Play Console> -PsampleVersionCode=N -PuploadKeyProps=/path/upload.properties` and `:sample:bundleRelease` make a bundle for Play's internal testing.
 
 Other Wolvy SDKs: [web](https://github.com/Wolvy-Media-Hub/Wolvy-SDK) · [PHP](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-PHP) · [Node.js](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-Node) · [iOS](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-iOS) · [Flutter](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-Flutter) · [React Native](https://github.com/Wolvy-Media-Hub/Wolvy-SDK-React-Native)
 
