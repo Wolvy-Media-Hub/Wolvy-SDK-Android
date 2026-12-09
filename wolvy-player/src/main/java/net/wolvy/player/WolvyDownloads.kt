@@ -110,6 +110,20 @@ public class WolvyDownloads private constructor(context: Context) {
         /** The instance, only when this app has ever downloaded: streaming-only apps never open the cache. */
         internal fun existing(context: Context): WolvyDownloads? =
             instance ?: if (OfflineMedia.used(context)) get(context) else null
+
+        /**
+         * What a download whose licence ended does, after a renewal was tried ([renewal], null
+         * when the phone is offline): play it (renewed), wait for the network, or stream instead
+         * when Wolvy would not renew it for another reason (no token that allows downloads, the
+         * right ended, the download was revoked…). Streaming then fails with its own error if
+         * Wolvy refuses that too.
+         */
+        internal fun whenEnded(online: Boolean, renewal: Renewal?): Ended = when {
+            !online || renewal == null -> Ended.EXPIRED
+            renewal == Renewal.RENEWED -> Ended.PLAY
+            renewal == Renewal.NETWORK -> Ended.EXPIRED
+            else -> Ended.STREAM
+        }
     }
 
     private val app = context
@@ -504,7 +518,10 @@ public class WolvyDownloads private constructor(context: Context) {
 
     // ---- renewal -----------------------------------------------------------------------------
 
-    internal enum class Renewal { RENEWED, NOT_DUE, NO_TOKEN, REVOKED, FAILED }
+    /** How a renewal went. [NETWORK]: Wolvy could not be reached (or was busy); [FAILED]: refused. */
+    internal enum class Renewal { RENEWED, NOT_DUE, NO_TOKEN, REVOKED, NETWORK, FAILED }
+
+    internal enum class Ended { PLAY, STREAM, EXPIRED }
 
     /** Server codes that mean the download is gone for good. */
     private val GONE = setOf("download_revoked", "download_not_found", "video_not_found")
@@ -554,10 +571,10 @@ public class WolvyDownloads private constructor(context: Context) {
                 return Renewal.REVOKED
             }
             Log.i(TAG, "download $videoId: not renewed now (${e.reason})")
-            return Renewal.FAILED
+            return if (e.code == WolvyError.Code.NETWORK_ERROR) Renewal.NETWORK else Renewal.FAILED
         } catch (e: Exception) {
             Log.i(TAG, "download $videoId: not renewed now (${e.javaClass.simpleName})")
-            return Renewal.FAILED
+            return if (e is IOException) Renewal.NETWORK else Renewal.FAILED
         }
     }
 
@@ -665,12 +682,16 @@ public class WolvyDownloads private constructor(context: Context) {
     internal sealed class Local {
         class Play(val copy: LocalCopy) : Local()
         class Failed(val error: WolvyError) : Local()
+        /** The copy's licence ended and Wolvy would not renew it: stream with [video]'s token. */
+        object Stream : Local()
     }
 
     /**
      * The local copy of [video], or null to stream. Called on the player's background thread.
      * An ended licence is renewed first when the phone is online; one past half its life is
      * renewed in the background. [video]'s token is used for that only if it allows downloads.
+     * When Wolvy would not renew an ended licence, the video streams ([Local.Stream]); offline,
+     * it waits for the network (`download_expired`).
      */
     internal fun openLocal(video: WolvyVideo, assumeEnded: Boolean = false): Local? {
         val r = store.get(video.videoId) ?: return null
@@ -690,13 +711,16 @@ public class WolvyDownloads private constructor(context: Context) {
             // The phone's DRM module says it has ended, whatever the phone's clock says.
             if (r.expiresAt > now()) store.update(r) { it.expiresAt = now() }
             emitState(r)
-            val renewed = online() && renew(r.videoId, video.viewerToken, force = true) == Renewal.RENEWED
-            if (!renewed) {
-                if (!r.active) return Local.Failed(WolvyError(WolvyError.Code.PLAYBACK_ERROR,
-                    "This download was removed.", r.reason ?: "download_revoked"))
-                return Local.Failed(expiredError())
+            val isOnline = online()
+            val renewal = if (isOnline) renew(r.videoId, video.viewerToken, force = true) else null
+            when (whenEnded(isOnline, renewal)) {
+                Ended.PLAY -> keySetId = r.keySetId ?: return Local.Failed(expiredError())
+                Ended.STREAM -> {
+                    Log.i(TAG, "download ${r.videoId}: not renewed ($renewal); streaming")
+                    return Local.Stream
+                }
+                Ended.EXPIRED -> return Local.Failed(expiredError())
             }
-            keySetId = r.keySetId ?: return Local.Failed(expiredError())
         } else if (OfflineRules.renewDue(r.licensedAt, r.seconds, now())) {
             background { if (online()) renew(r.videoId, video.viewerToken) }
         }

@@ -179,7 +179,8 @@ public class WolvyPlayer @JvmOverloads constructor(
      *
      * When the video is downloaded ([WolvyDownloads]), the local copy plays, online or not; a
      * licence that ended is renewed first when the phone is online (with [video]'s token if it
-     * allows downloads). [preferDownload] false streams instead.
+     * allows downloads), and when Wolvy will not renew it the video streams with [video]'s token.
+     * [preferDownload] false streams instead.
      */
     @JvmOverloads
     public fun load(video: WolvyVideo, autoplay: Boolean = true, preferDownload: Boolean = true) {
@@ -222,16 +223,16 @@ public class WolvyPlayer @JvmOverloads constructor(
                 when (found) {
                     is WolvyDownloads.Local.Play -> playLocal(found.copy, startMs = 0)
                     is WolvyDownloads.Local.Failed -> fail(found.error)
-                    null -> stream(gen)
+                    WolvyDownloads.Local.Stream, null -> stream(gen)
                 }
             }
         }
     }
 
-    private fun stream(gen: Int) {
+    private fun stream(gen: Int, startMs: Long = 0) {
         fetch(gen, sessionId = null) { d ->
             apply(d)
-            prepare(startMs = 0)
+            prepare(startMs)
         }
     }
 
@@ -427,6 +428,12 @@ public class WolvyPlayer @JvmOverloads constructor(
                 when (r) {
                     is WolvyDownloads.Local.Play -> playLocal(r.copy, pos)
                     is WolvyDownloads.Local.Failed -> fail(r.error)
+                    // Wolvy would not renew the licence: the video streams from the same place.
+                    WolvyDownloads.Local.Stream -> {
+                        closeLocalPlay()
+                        local = null
+                        stream(gen, pos)
+                    }
                     null -> fail(WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The downloaded video could not be played.", "licence_refused", cause))
                 }
             }
