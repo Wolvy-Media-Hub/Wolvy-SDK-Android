@@ -181,6 +181,48 @@ class AppProtectionTest {
         assertEquals(2, f.calls.size)
     }
 
+    @Test fun anInterruptedProofLeavesNoWait() {
+        // A player released while Play Integrity runs interrupts its thread: no outcome, so the
+        // next caller (another player, the downloads) proves the app at once.
+        val f = Fake()
+        val keys = AppAttestor.KeyCache()
+        f.challenge()
+        f.tokenResults.addLast { throw AppAttestor.IntegrityFailure(0, false, "interrupted", interrupted = true) }
+        assertNull(f.attestor(keys).keyFor(29))
+        f.challenge()
+        f.answer(200, v4())
+        assertNotNull(f.attestor(keys).keyFor(29))
+        assertEquals(listOf("app_challenge", "app_challenge", "app_attest"), f.calls.map { it.first })
+    }
+
+    @Test fun aProofOnAnInterruptedThreadLeavesNoWait() {
+        // Interrupted while waiting between Play Integrity attempts, or during a request.
+        val f = Fake()
+        val keys = AppAttestor.KeyCache()
+        f.challenge()
+        f.tokenResults.addLast { throw AppAttestor.IntegrityFailure(-3, true, "network") }
+        val sleeping = AppAttestor(
+            appId = "net.wolvy.test", sdk = "x", apiBase = "https://wolvy.net/api",
+            tokens = { (f.tokenResults.removeFirstOrNull() ?: { "tok" })() },
+            deviceSigner = { f.signer },
+            post = { url, _, _ -> f.calls += url.substringAfterLast('/') to emptyMap(); f.answers.removeFirst() },
+            clock = { f.now },
+            sleep = { throw InterruptedException() },
+            keys = keys,
+        )
+        var result: AppAttestor.AppKey? = null
+        var interrupted = false
+        Thread {
+            result = sleeping.keyFor(29)
+            interrupted = Thread.currentThread().isInterrupted
+        }.apply { start(); join(5000) }
+        assertNull(result)
+        assertTrue(interrupted)                     // the interrupt is kept for the caller
+        f.challenge()
+        f.answer(200, v4())
+        assertNotNull(f.attestor(keys).keyFor(29))  // no wait was written
+    }
+
     @Test fun anotherAccountGetsItsOwnKey() {
         val f = Fake()
         f.answer(200, """{"status":"success","method":"play_integrity","challenge":"$challenge"}""")
