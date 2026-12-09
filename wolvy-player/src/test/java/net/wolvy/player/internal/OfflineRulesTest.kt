@@ -53,6 +53,17 @@ class OfflineRulesTest {
         assertFalse(OfflineRules.renewDue(licensedAt = 1000, seconds = 0, now = 999_999))
     }
 
+    @Test fun aLicenceCountTheDrmModuleLeavesOutIsUnknownNotZero() {
+        val unset = androidx.media3.common.C.TIME_UNSET
+        assertEquals(50L, OfflineRules.secondsLeft(50, 100, unset))
+        assertEquals(100L, OfflineRules.secondsLeft(unset, 100, unset))   // one count only: that one
+        assertEquals(30L, OfflineRules.secondsLeft(30, unset, unset))
+        assertNull(OfflineRules.secondsLeft(unset, unset, unset))         // neither: the clock decides
+        assertNull(OfflineRules.secondsLeft(null, null, unset))
+        assertEquals(0L, OfflineRules.secondsLeft(0, 100, unset))         // ended
+        assertEquals(0L, OfflineRules.secondsLeft(-5, 100, unset))
+    }
+
     // Vectors from Wolvy's server: the report key for (32 × "k", download 12, account 33, "vidAbc",
     // "student-7"), the sync message and its HMAC-SHA256.
     private val reportKey = "eb711934de8e1e829a6557222019b07c5a53f4738aab7b607d664ed991a865ca"

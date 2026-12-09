@@ -41,6 +41,15 @@ internal object OfflineRules {
         seconds > 0 && now - licensedAt >= seconds / 2
 
     /**
+     * Seconds a stored licence still plays, from the DRM module's two counts (licence time and
+     * playback time; [unset] for a count the module leaves out): the smaller of the counts it
+     * gives, never below zero, or null when it gives neither (the phone's clock then decides). A
+     * count left out is unknown, not zero: the module itself still refuses an ended licence.
+     */
+    fun secondsLeft(licence: Long?, playback: Long?, unset: Long): Long? =
+        listOfNotNull(licence, playback).filter { it != unset }.minOrNull()?.coerceAtLeast(0L)
+
+    /**
      * The text a sync entry's signature covers, exactly as the server builds it:
      * `<download_id>|<0 or 1>|<id>,<started_at>,<seconds>,<position>;…`, plays in the order sent.
      */
