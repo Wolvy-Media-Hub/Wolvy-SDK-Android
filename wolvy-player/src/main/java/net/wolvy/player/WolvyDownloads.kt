@@ -28,6 +28,7 @@ import net.wolvy.player.internal.Limits
 import net.wolvy.player.internal.OfflineMedia
 import net.wolvy.player.internal.OfflinePlay
 import net.wolvy.player.internal.OfflineRecord
+import net.wolvy.player.internal.OfflineReport
 import net.wolvy.player.internal.OfflineRules
 import net.wolvy.player.internal.OfflineStore
 import net.wolvy.player.internal.PlaybackFetcher
@@ -36,7 +37,6 @@ import net.wolvy.player.internal.ScrubbedCause
 import net.wolvy.player.internal.TokenClaims
 import net.wolvy.player.internal.TokenProviders
 import net.wolvy.player.internal.WidevineLevel
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -621,42 +621,18 @@ public class WolvyDownloads private constructor(context: Context) {
      * is stored once even if sent twice; a deletion frees the viewer's device.
      * Every active download is in it, with or without plays: the answer gives each one's state, so
      * a revocation reaches the phone the next time it is online, not only at the next renewal.
+     * Each account is sent on its own (one that fails waits; the others go on), plays with their
+     * start on Wolvy's clock, in requests Wolvy takes ([OfflineReport]).
      */
     private fun report() {
-        val due = store.all().filter { r -> r.status != OfflineRecord.STATUS_REVOKED || r.plays.any { !it.open } }
-        for ((account, records) in due.groupBy { it.accountId }) {
-            for (chunk in records.chunked(OfflineRules.SYNC_MAX_DOWNLOADS)) {
-                val sent = chunk.associateWith { r -> r.plays.filter { !it.open && it.seconds > 0 }.take(OfflineRules.SYNC_MAX_PLAYS) }
-                val body = JSONObject().put("user_id", account).put("downloads", JSONArray().apply {
-                    sent.forEach { (r, plays) ->
-                        val deleted = r.status == OfflineRecord.STATUS_DELETED
-                        put(JSONObject()
-                            .put("download_id", r.downloadId)
-                            .put("deleted", deleted)
-                            .put("plays", JSONArray().apply {
-                                plays.forEach { p ->
-                                    put(JSONObject().put("id", p.id).put("started_at", p.startedAt)
-                                        .put("seconds", p.seconds).put("position", p.position))
-                                }
-                            })
-                            .put("sig", OfflineRules.signature(r.reportKey, OfflineRules.syncMessage(r.downloadId, deleted, plays))))
-                    }
-                })
-                // Signed with the device key, over these exact bytes.
-                val answer = try {
-                    source.sync(account, body.toString())
-                } catch (e: WolvyError) {
-                    Log.i(TAG, "downloads: report not sent now (${e.reason})")
-                    return
-                }
-                if (answer.json.optString("status") != "success") {
-                    Log.i(TAG, "downloads: report refused (${answer.json.optString("code")}, HTTP ${answer.status})")
-                    return
-                }
-                val results = answer.json.optJSONArray("downloads") ?: JSONArray()
-                sent.keys.forEachIndexed { i, r -> settle(r, sent.getValue(r), results.optJSONObject(i)) }
-            }
-        }
+        OfflineReport.send(
+            OfflineReport.due(store.all()),
+            clockOffset = { account -> source.clockOffset(account) },
+            // Signed with the device key, over these exact bytes.
+            post = { account, body -> source.sync(account, body) },
+            settle = ::settle,
+            log = { Log.i(TAG, it) },
+        )
     }
 
     private fun settle(r: OfflineRecord, plays: List<OfflinePlay>, result: JSONObject?) {
