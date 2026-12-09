@@ -148,8 +148,25 @@ public class WolvyDownloads private constructor(context: Context) {
     private val store = OfflineStore(media.dir)
     private val source = AppRenderVideoSource(app, sdkHeader ?: "wolvy-android/${BuildConfig.SDK_VERSION}")
     private val listeners = CopyOnWriteArrayList<WolvyDownloadListener>()
-    /** Downloads still asking Wolvy and fetching the licence: not in the store yet. */
-    private val preparing = ConcurrentHashMap<String, WolvyDownload>()
+    /**
+     * A download still asking Wolvy and fetching the licence (not in the store yet): one per
+     * [download] call, so a call that [remove] cancelled is never taken for a later one.
+     */
+    private class Preparing(val download: WolvyDownload, val order: Long) {
+        /** [pause] was called meanwhile: the download is added stopped. */
+        @Volatile var paused = false
+
+        fun snapshot(): WolvyDownload = download.copy(state = if (paused) DownloadState.PAUSED else DownloadState.QUEUED)
+    }
+
+    private val preparing = ConcurrentHashMap<String, Preparing>()
+    /** Orders [preparing] for [list]; main thread only. */
+    private var preparingCount = 0L
+    /**
+     * Videos whose [remove] has not finished on the downloads thread yet: a [download] meanwhile
+     * is a new one (the old record is deleted first, in order).
+     */
+    private val removing = ConcurrentHashMap<String, Int>()
     /** The token providers: of the videos downloaded in this run, and [tokenProvider]. */
     private val providers = TokenProviders()
     /** Downloads whose CDN token was refreshed after a refusal, so it happens once per failure. */
@@ -233,7 +250,8 @@ public class WolvyDownloads private constructor(context: Context) {
         }
         video.tokenProvider?.let { providers.put(video.videoId, it) }
         if (preparing.containsKey(video.videoId)) return
-        val existing = store.get(video.videoId)
+        // While a remove() of the video is under way, its record goes first: this is a new download.
+        val existing = store.get(video.videoId)?.takeIf { !removing.containsKey(video.videoId) }
         // Continued only for the same viewer; another viewer's download of this video is replaced.
         if (existing != null && existing.active && existing.accountId == video.accountId &&
             OfflineRules.sameViewer(video.viewerToken, existing.viewerId)) {
@@ -241,18 +259,32 @@ public class WolvyDownloads private constructor(context: Context) {
             return
         }
         if (existing != null) forget(existing)
-        val queued = WolvyDownload(video.videoId, video.accountId, null, DownloadState.QUEUED, 0f, 0, null, null)
-        preparing[video.videoId] = queued
-        emitState(queued)
-        background(video.videoId) { prepare(video, maxHeight) }
+        val entry = Preparing(WolvyDownload(video.videoId, video.accountId, null, DownloadState.QUEUED, 0f, 0, null, null), ++preparingCount)
+        preparing[video.videoId] = entry
+        emitState(entry.snapshot())
+        background(video.videoId) { prepare(video, maxHeight, entry) }
     }
 
-    /** Pauses one download; [resume] continues it. */
+    /** Pauses one download (one still being prepared too); [resume] continues it. */
     public fun pause(videoId: String) {
+        preparing[videoId]?.let { p ->
+            if (!p.paused) {
+                p.paused = true
+                emitState(p.snapshot())
+            }
+            return
+        }
         manager.setStopReason(videoId, STOP_PAUSED)
     }
 
     public fun resume(videoId: String) {
+        preparing[videoId]?.let { p ->
+            if (p.paused) {
+                p.paused = false
+                emitState(p.snapshot())
+            }
+            return
+        }
         try {
             DownloadService.sendSetStopReason(app, WolvyDownloadService::class.java, videoId, Download.STOP_REASON_NONE, false)
         } catch (e: IllegalStateException) {
@@ -270,17 +302,23 @@ public class WolvyDownloads private constructor(context: Context) {
         preparing.remove(videoId)
         providers.remove(videoId)
         removeMedia(videoId)
+        removing.merge(videoId, 1, Int::plus)
         background {
-            // After a renewal that is running, never in the middle of it: its new licence is
-            // then on the record and removed here.
-            synchronized(renewLock) {
-                val r = store.get(videoId)
-                if (r != null) {
-                    r.keySetId?.let { media.removeLicence(it) }
-                    media.deleteCaptions(videoId)
-                    media.clearCdnHeaders(r.accountId, videoId)
-                    store.markDeleted(videoId)
+            try {
+                // After a renewal that is running, never in the middle of it: its new licence is
+                // then on the record and removed here. A download being prepared when remove()
+                // was called has put its record by now (same thread, in order): removed here too.
+                synchronized(renewLock) {
+                    val r = store.get(videoId)
+                    if (r != null) {
+                        r.keySetId?.let { media.removeLicence(it) }
+                        media.deleteCaptions(videoId)
+                        media.clearCdnHeaders(r.accountId, videoId)
+                        store.markDeleted(videoId)
+                    }
                 }
+            } finally {
+                removing.computeIfPresent(videoId) { _, n -> if (n > 1) n - 1 else null }
             }
             main.post { listeners.forEach { l -> safe { l.onDownloadRemoved(videoId) } } }
             sync()
@@ -298,12 +336,12 @@ public class WolvyDownloads private constructor(context: Context) {
     /** Every download, newest first. */
     public fun list(): List<WolvyDownload> {
         val records = store.downloads().sortedByDescending { it.createdAt }.map { snapshot(it) }
-        return preparing.values.toList() + records.filter { r -> !preparing.containsKey(r.videoId) }
+        return preparing.values.map { it.snapshot() } + records.filter { r -> !preparing.containsKey(r.videoId) }
     }
 
     /** One download, or null. */
     public fun get(videoId: String): WolvyDownload? =
-        preparing[videoId] ?: store.get(videoId)?.let { snapshot(it) }
+        preparing[videoId]?.snapshot() ?: store.get(videoId)?.let { snapshot(it) }
 
     /**
      * Sends the plays of downloaded videos to Wolvy, learns of revoked downloads (and deletes
@@ -340,7 +378,7 @@ public class WolvyDownloads private constructor(context: Context) {
         return Asked(r.video, r.data, grant)
     }
 
-    private fun prepare(video: WolvyVideo, maxHeight: Int) {
+    private fun prepare(video: WolvyVideo, maxHeight: Int, entry: Preparing) {
         var granted: Asked? = null
         try {
             val cap = OfflineRules.heightCap(maxHeight, softwareDrm)
@@ -423,13 +461,14 @@ public class WolvyDownloads private constructor(context: Context) {
                 .setKeySetId(keySetId)
                 .build()
             main.post {
-                if (preparing.remove(video.videoId) == null) {
-                    // remove() was called while it was being prepared: undo it.
-                    remove(video.videoId)
+                if (!preparing.remove(video.videoId, entry)) {
+                    // remove() was called while it was being prepared: its part on this thread,
+                    // which runs after this one, deletes the record. Nothing is downloaded.
                     return@post
                 }
-                addToService(request)
-                emitState(record)
+                addToService(request, if (entry.paused) STOP_PAUSED else Download.STOP_REASON_NONE)
+                // The service adds it a moment later: until then it is queued (or paused).
+                emitState(added(record, entry.paused))
             }
         } catch (e: Throwable) {
             if (!Limits.survivable(e)) throw e
@@ -441,8 +480,8 @@ public class WolvyDownloads private constructor(context: Context) {
                 sync()
             }
             main.post {
-                val was = preparing.remove(video.videoId) ?: return@post
-                val failed = was.copy(state = DownloadState.FAILED, error = error)
+                if (!preparing.remove(video.videoId, entry)) return@post
+                val failed = entry.download.copy(state = DownloadState.FAILED, error = error)
                 listeners.forEach { l -> safe { l.onDownloadFailed(failed, error) } }
             }
         }
@@ -858,16 +897,23 @@ public class WolvyDownloads private constructor(context: Context) {
      * Hands a request to [WolvyDownloadService]. Android refuses to start a service from the
      * background; the download then runs in the app's process while it is alive.
      */
-    private fun addToService(request: DownloadRequest) {
+    private fun addToService(request: DownloadRequest, stopReason: Int = Download.STOP_REASON_NONE) {
         try {
-            DownloadService.sendAddDownload(app, WolvyDownloadService::class.java, request, false)
+            DownloadService.sendAddDownload(app, WolvyDownloadService::class.java, request, stopReason, false)
         } catch (e: IllegalStateException) {
             Log.i(TAG, "downloads: service not started from the background; downloading in the app")
-            manager.addDownload(request)
+            manager.addDownload(request, stopReason)
             // The manager starts paused and only the service resumes it: it is not running.
             manager.resumeDownloads()
         }
     }
+
+    /** A download just handed to the service: queued, or paused when [paused]. */
+    private fun added(r: OfflineRecord, paused: Boolean) = WolvyDownload(
+        r.videoId, r.accountId, r.meta.optString("title").ifEmpty { null },
+        if (paused) DownloadState.PAUSED else DownloadState.QUEUED, 0f, 0L,
+        r.height.takeIf { it > 0 }, r.expiresAt.takeIf { it > 0 },
+    )
 
     private fun snapshot(r: OfflineRecord, known: Download? = null): WolvyDownload {
         val d = known ?: mediaState(r.videoId)
@@ -968,7 +1014,7 @@ public class WolvyDownloads private constructor(context: Context) {
         }
         main.post {
             val was = preparing.remove(videoId) ?: return@post
-            val failed = was.copy(state = DownloadState.FAILED, error = error)
+            val failed = was.download.copy(state = DownloadState.FAILED, error = error)
             listeners.forEach { l -> safe { l.onDownloadFailed(failed, error) } }
         }
     }
