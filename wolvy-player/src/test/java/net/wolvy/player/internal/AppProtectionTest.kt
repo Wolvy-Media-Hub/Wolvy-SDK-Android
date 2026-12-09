@@ -181,6 +181,33 @@ class AppProtectionTest {
         assertEquals(2, f.calls.size)
     }
 
+    @Test fun aBusyOrFailingAppAttestWaitsBriefly() {
+        // 429 and 5xx from app_attest are a moment's trouble, as for the challenge: 30 s, not 10 minutes.
+        for (status in listOf(429, 500, 503)) {
+            val f = Fake()
+            f.challenge()
+            f.answer(status, """{"status":"error","code":"${if (status == 429) "rate_limited" else "not_available"}"}""")
+            val a = f.attestor()
+            assertNull(a.keyFor(29))
+            f.now += 29
+            assertNull(a.keyFor(29))
+            assertEquals("still waiting at $status", 2, f.calls.size)
+            f.now += 2
+            f.challenge()
+            f.answer(200, v4(exp = f.now + 21600))
+            assertNotNull("proved again after 30 s at $status", a.keyFor(29))
+        }
+        // A refusal that is not about load still waits ten minutes.
+        val f = Fake()
+        f.challenge()
+        f.answer(403, """{"status":"error","code":"app_not_genuine"}""")
+        val a = f.attestor()
+        assertNull(a.keyFor(29))
+        f.now += 31
+        assertNull(a.keyFor(29))
+        assertEquals(2, f.calls.size)
+    }
+
     @Test fun anInterruptedProofLeavesNoWait() {
         // A player released while Play Integrity runs interrupts its thread: no outcome, so the
         // next caller (another player, the downloads) proves the app at once.

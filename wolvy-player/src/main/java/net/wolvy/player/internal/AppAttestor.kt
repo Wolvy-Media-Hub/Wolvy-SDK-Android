@@ -236,7 +236,9 @@ internal class AppAttestor(
                 j.optString("message").ifEmpty { "This app couldn't verify itself." }, code,
             )
         }
-        throw Unproven("app_attest: $code", if (code == "attestation_failed") AGAIN_NETWORK else AGAIN_REFUSED)
+        // Busy or failing for a moment (429, 5xx), as for the challenge: try again soon.
+        val brief = code == "attestation_failed" || at.status == 429 || at.status >= 500
+        throw Unproven("app_attest: $code", if (brief) AGAIN_NETWORK else AGAIN_REFUSED)
     }
 
     /** Google asks for retries on transient errors: up to [ATTEMPTS], waiting 1 s, then 2 s. */
