@@ -20,4 +20,16 @@ class DownloadRulesTest {
         assertEquals(Ended.EXPIRED, WolvyDownloads.whenEnded(online = true, renewal = Renewal.NETWORK))
         assertEquals(Ended.EXPIRED, WolvyDownloads.whenEnded(online = false, renewal = null))
     }
+
+    @Test fun aRefusedDownloadLicenceIsLicenceRefusedOnEveryDevice() {
+        // A software-DRM phone the account allows can still have its licence refused: that is
+        // licence_refused, not hardware_drm_required (which is decided before the request).
+        val refused = WolvyDownloads.licenceError(offline = false, httpStatus = 403, summary = "x")
+        assertEquals("licence_refused", refused.reason)
+        assertEquals(WolvyError.Code.PLAYBACK_ERROR, refused.code)
+        assertEquals("HTTP 403", refused.cause?.message)
+        val offline = WolvyDownloads.licenceError(offline = true, httpStatus = null, summary = "UnknownHostException")
+        assertEquals("network", offline.reason)
+        assertEquals(WolvyError.Code.NETWORK_ERROR, offline.code)
+    }
 }

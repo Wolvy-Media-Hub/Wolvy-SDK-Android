@@ -124,6 +124,19 @@ public class WolvyDownloads private constructor(context: Context) {
             renewal == Renewal.NETWORK -> Ended.EXPIRED
             else -> Ended.STREAM
         }
+
+        /**
+         * A failed licence request of a download: `network` when it never reached the licence
+         * server ([offline]), otherwise `licence_refused`, on any device. (A software-DRM phone
+         * the account does not allow is stopped before the request, with `hardware_drm_required`.)
+         */
+        internal fun licenceError(offline: Boolean, httpStatus: Int?, summary: String): WolvyError =
+            if (offline) {
+                WolvyError(WolvyError.Code.NETWORK_ERROR, "The licence could not be fetched.", "network", ScrubbedCause(summary))
+            } else {
+                WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The licence was refused.", "licence_refused",
+                    ScrubbedCause(httpStatus?.let { "HTTP $it" } ?: summary))
+            }
     }
 
     private val app = context
@@ -448,12 +461,7 @@ public class WolvyDownloads private constructor(context: Context) {
     } catch (e: Exception) {
         val http = generateSequence(e as Throwable) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         val offline = http == null && generateSequence(e as Throwable) { it.cause }.any { it is IOException }
-        throw when {
-            offline -> WolvyError(WolvyError.Code.NETWORK_ERROR, "The licence could not be fetched.", "network", ScrubbedCause(Scrub.summary(e)))
-            softwareDrm -> hardwareDrmRequired()
-            else -> WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The licence was refused.", "licence_refused",
-                ScrubbedCause(http?.let { "HTTP ${it.responseCode}" } ?: Scrub.summary(e)))
-        }
+        throw licenceError(offline, http?.responseCode, Scrub.summary(e))
     }
 
     private fun saveCaptions(record: OfflineRecord, data: PlaybackData) {
