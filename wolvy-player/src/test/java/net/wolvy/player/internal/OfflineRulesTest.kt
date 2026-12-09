@@ -161,6 +161,23 @@ class OfflineRulesTest {
         assertNull(OfflinePlay.fromJson(JSONObject()))
     }
 
+    @Test fun aFailedDownloadsDeletionIsKeptUntilItIsReported() {
+        // Wolvy opened the download but the phone never got its media (the licence failed): the
+        // deleted record has no manifest, and must survive a restart so its report frees the
+        // viewer's device.
+        val failed = OfflineRecord(
+            "vidAbc", 33, "vt", 12, reportKey, 0, 0, 0, "HD", 0, "", emptyList(), null, emptyList(), null, null, null,
+            JSONObject(), OfflineRecord.STATUS_DELETED, "failed", mutableListOf(), mutableListOf(), 1765180000,
+        )
+        val back = OfflineRecord.decode(OfflineRecord.encode(listOf(failed))).single()
+        assertEquals(12L, back.downloadId)
+        assertEquals(OfflineRecord.STATUS_DELETED, back.status)
+        assertEquals("", back.manifestUri)
+        // An active record still needs its manifest.
+        val active = JSONObject(OfflineRecord.encode(listOf(record()))).getJSONArray("downloads").getJSONObject(0).put("manifest_uri", "")
+        assertTrue(OfflineRecord.decode(JSONObject().put("version", 1).put("downloads", org.json.JSONArray().put(active)).toString()).isEmpty())
+    }
+
     // ---- a download plays for its own viewer only ----
 
     @Test fun viewerClaimAsTheServerReadsIt() {
