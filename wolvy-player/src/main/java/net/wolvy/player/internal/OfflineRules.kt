@@ -115,17 +115,21 @@ internal object TokenClaims {
     }
 
     /**
-     * Whether a viewer token allows downloads (claim `dl`: true, or a number of days). A renewal
-     * with a token without it would revoke the download, so the SDK never sends one.
+     * Whether a viewer token allows downloads, by Wolvy's rule: claim `dl` is `true` or a whole
+     * number of days from 1 to 30. Anything else is no download right, as on the server: a
+     * renewal with such a token would revoke the download, so the SDK never sends one.
      */
     fun allowsDownload(viewerToken: String): Boolean {
         val dl = payload(viewerToken)?.opt("dl") ?: return false
         return when (dl) {
             is Boolean -> dl
-            is Number -> dl.toDouble() >= 1
+            is Number -> dl.toDouble().let { d -> d.isFinite() && d == Math.floor(d) && d >= 1 && d <= MAX_DOWNLOAD_DAYS }
             else -> false
         }
     }
+
+    /** The most days a viewer token's `dl` may give. */
+    private const val MAX_DOWNLOAD_DAYS = 30.0
 
     /**
      * The viewer a viewer token names (claim `vid`), as text the way Wolvy's server reads it (a

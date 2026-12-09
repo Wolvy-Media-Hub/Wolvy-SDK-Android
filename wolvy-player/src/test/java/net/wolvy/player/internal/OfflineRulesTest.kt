@@ -89,6 +89,17 @@ class OfflineRulesTest {
         assertTrue(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 30.0))))
         assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", false))))
         assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 0))))
+        // Wolvy's rule: true, or a whole number of days from 1 to 30. Anything else is no right.
+        assertTrue(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 1))))
+        assertTrue(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 30))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 31))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 45))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 7.5))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", -3))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 1L shl 40))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", "7"))))
+        assertFalse(TokenClaims.allowsDownload("eyJkbCI6MS4wZTN9.c2ln"))          // {"dl":1.0e3}
+        assertTrue(TokenClaims.allowsDownload("eyJkbCI6Ny4wfQ.c2ln"))             // {"dl":7.0}, a whole number
         assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("viewer", "s7"))))
         assertFalse(TokenClaims.allowsDownload("not a token"))
         assertFalse(TokenClaims.allowsDownload(""))
