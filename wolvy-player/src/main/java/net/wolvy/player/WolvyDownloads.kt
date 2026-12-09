@@ -277,6 +277,7 @@ public class WolvyDownloads private constructor(context: Context) {
         manager.setStopReason(videoId, STOP_PAUSED)
     }
 
+    /** Continues a paused download, and starts a failed one again. */
     public fun resume(videoId: String) {
         preparing[videoId]?.let { p ->
             if (p.paused) {
@@ -284,6 +285,15 @@ public class WolvyDownloads private constructor(context: Context) {
                 emitState(p.snapshot())
             }
             return
+        }
+        val r = store.get(videoId)
+        if (r != null && r.active && !removing.containsKey(videoId)) {
+            val d = mediaState(videoId)
+            if (d == null || d.state == Download.STATE_FAILED) {
+                // Failed (or lost): the same request again, with a fresh CDN token if it needs one.
+                background(videoId) { restart(r, null) }
+                return
+            }
         }
         try {
             DownloadService.sendSetStopReason(app, WolvyDownloadService::class.java, videoId, Download.STOP_REASON_NONE, false)
@@ -296,14 +306,17 @@ public class WolvyDownloads private constructor(context: Context) {
 
     /**
      * Deletes the video's files and licence from this phone and tells Wolvy (now, or when next
-     * online), which frees the device for the viewer's other downloads.
+     * online), which frees the device for the viewer's other downloads. On Android 9 and
+     * earlier the licence itself stays in the phone's DRM store, with nothing to play, until it
+     * ends. An id with no download sends no event.
      */
     public fun remove(videoId: String) {
-        preparing.remove(videoId)
+        val wasPreparing = preparing.remove(videoId) != null
         providers.remove(videoId)
         removeMedia(videoId)
         removing.merge(videoId, 1, Int::plus)
         background {
+            var removed = wasPreparing
             try {
                 // After a renewal that is running, never in the middle of it: its new licence is
                 // then on the record and removed here. A download being prepared when remove()
@@ -315,12 +328,13 @@ public class WolvyDownloads private constructor(context: Context) {
                         media.deleteCaptions(videoId)
                         media.clearCdnHeaders(r.accountId, videoId)
                         store.markDeleted(videoId)
+                        removed = true
                     }
                 }
             } finally {
                 removing.computeIfPresent(videoId) { _, n -> if (n > 1) n - 1 else null }
             }
-            main.post { listeners.forEach { l -> safe { l.onDownloadRemoved(videoId) } } }
+            if (removed) main.post { listeners.forEach { l -> safe { l.onDownloadRemoved(videoId) } } }
             sync()
         }
     }
@@ -333,10 +347,12 @@ public class WolvyDownloads private constructor(context: Context) {
         (store.downloads().map { it.videoId } + preparing.keys).distinct().forEach { remove(it) }
     }
 
-    /** Every download, newest first. */
+    /** Every download, newest first (the ones still being prepared are the newest). */
     public fun list(): List<WolvyDownload> {
-        val records = store.downloads().sortedByDescending { it.createdAt }.map { snapshot(it) }
-        return preparing.values.map { it.snapshot() } + records.filter { r -> !preparing.containsKey(r.videoId) }
+        val pending = preparing.values.sortedByDescending { it.order }.map { it.snapshot() }
+        val records = store.downloads().filter { r -> !preparing.containsKey(r.videoId) }
+            .sortedByDescending { it.createdAt }.map { snapshot(it) }
+        return pending + records
     }
 
     /** One download, or null. */
