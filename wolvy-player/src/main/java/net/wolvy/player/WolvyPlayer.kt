@@ -367,8 +367,9 @@ public class WolvyPlayer @JvmOverloads constructor(
         Log.w(TAG, "playback error ${error.errorCodeName}; drm=$isDrm")
         if (local != null) return onLocalError(isDrm, cause)
 
-        // App-Only on a software-DRM device: the licence server refuses by design. No retries.
-        if (isDrm && d.appOnly && softwareDrm) {
+        // App-Only on a software-DRM device, unproven app: the licence server refuses by design.
+        // No retries. A proven app is exempt and recovers as usual.
+        if (RecoveryPolicy.appOnlyRefuses(isDrm, d.appOnly, softwareDrm, d.attested)) {
             return fail(WolvyError(WolvyError.Code.DEVICE_NOT_SUPPORTED,
                 "This video needs a device with hardware DRM.", "hardware_drm_required", cause))
         }

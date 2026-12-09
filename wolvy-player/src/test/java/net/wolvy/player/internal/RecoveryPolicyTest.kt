@@ -43,4 +43,13 @@ class RecoveryPolicyTest {
         assertTrue(RecoveryPolicy.tokenFresh(issuedAtMs = 1_000, ttlSeconds = 20, nowMs = 1_000 + 29_000)) // at least 30 s
         assertFalse(RecoveryPolicy.tokenFresh(issuedAtMs = 0, ttlSeconds = 300, nowMs = 10))
     }
+
+    @Test fun appOnlyEndsPlaybackOnlyForAnUnprovenAppOnSoftwareDrm() {
+        assertTrue(RecoveryPolicy.appOnlyRefuses(isDrm = true, appOnly = true, softwareDrm = true, attested = false))
+        // A proven app plays with App-Only on software DRM: its DRM errors are recovered.
+        assertFalse(RecoveryPolicy.appOnlyRefuses(isDrm = true, appOnly = true, softwareDrm = true, attested = true))
+        assertFalse(RecoveryPolicy.appOnlyRefuses(isDrm = true, appOnly = true, softwareDrm = false, attested = false))
+        assertFalse(RecoveryPolicy.appOnlyRefuses(isDrm = true, appOnly = false, softwareDrm = true, attested = false))
+        assertFalse(RecoveryPolicy.appOnlyRefuses(isDrm = false, appOnly = true, softwareDrm = true, attested = false))
+    }
 }
