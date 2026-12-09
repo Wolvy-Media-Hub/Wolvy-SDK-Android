@@ -483,8 +483,11 @@ public class WolvyDownloads private constructor(context: Context) {
     private fun continueDownload(r: OfflineRecord, video: WolvyVideo) {
         val d = mediaState(r.videoId)
         when (d?.state) {
-            Download.STATE_COMPLETED -> {
-                if (renew(r.videoId, video.viewerToken) == Renewal.NOT_DUE) emitState(r)
+            Download.STATE_COMPLETED -> when (renew(r.videoId, video.viewerToken)) {
+                // A renewal sends its own event, and a revocation its failure.
+                Renewal.RENEWED, Renewal.REVOKED -> Unit
+                // Not due, or not renewed now: the download as it is, so the app is not left waiting.
+                else -> emitState(r)
             }
             Download.STATE_STOPPED -> main.post { resume(r.videoId) }
             Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> emitState(r)
