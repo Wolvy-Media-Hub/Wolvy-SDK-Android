@@ -40,7 +40,7 @@ class OfflineReportTest {
         val requests = OfflineReport.requests(33, records, clockOffset = 0)
         assertTrue("cut into several requests", requests.size > 1)
         for (r in requests) {
-            assertTrue("${bytes(r.body)} bytes", bytes(r.body) <= OfflineReport.MAX_BODY_BYTES)
+            assertTrue("${bytes(r.body)} bytes", bytes(r.body) < OfflineReport.MAX_BODY_BYTES)
             assertTrue(r.sent.size <= OfflineRules.SYNC_MAX_DOWNLOADS)
             val json = JSONObject(r.body)
             assertEquals(33L, json.getLong("user_id"))
@@ -57,7 +57,7 @@ class OfflineReportTest {
         val limit = bytes(one.body) / 3
         val requests = OfflineReport.requests(33, records, 0, maxBytes = limit)
         assertTrue(requests.size >= 3)
-        requests.forEach { assertTrue(bytes(it.body) <= limit) }
+        requests.forEach { assertTrue(bytes(it.body) < limit) }
         assertEquals(10, requests.sumOf { it.sent.size })
     }
 

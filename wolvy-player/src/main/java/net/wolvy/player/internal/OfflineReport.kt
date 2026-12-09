@@ -15,7 +15,7 @@ import org.json.JSONObject
  * clock plus the app key's offset, so a phone whose clock is wrong does not have them skipped.
  */
 internal object OfflineReport {
-    /** The largest body sent, in bytes: under the 256 KiB Wolvy takes, with room to spare. */
+    /** Every body sent is smaller than this, in bytes: under the 256 KiB Wolvy takes, with room to spare. */
     const val MAX_BODY_BYTES: Int = 240_000
 
     /** One request: its account, its exact body, and the plays it carries for each download. */
@@ -52,7 +52,7 @@ internal object OfflineReport {
 
     private fun bytes(s: String) = s.toByteArray(Charsets.UTF_8).size
 
-    /** The requests of one account's [records], cut by count and by size, in the records' order. */
+    /** The requests of one account's [records], cut by count and by size (under [maxBytes]), in the records' order. */
     fun requests(accountId: Long, records: List<OfflineRecord>, clockOffset: Long, maxBytes: Int = MAX_BODY_BYTES): List<Request> {
         val out = ArrayList<Request>()
         val empty = bytes(body(accountId, emptyList()))
@@ -71,7 +71,7 @@ internal object OfflineReport {
             val e = entry(r, plays, clockOffset)
             val n = bytes(e.toString())
             // An entry is far under the limit on its own (at most SYNC_MAX_PLAYS short plays).
-            if (entries.isNotEmpty() && (entries.size >= OfflineRules.SYNC_MAX_DOWNLOADS || size + 1 + n > maxBytes)) flush()
+            if (entries.isNotEmpty() && (entries.size >= OfflineRules.SYNC_MAX_DOWNLOADS || size + 1 + n >= maxBytes)) flush()
             size += if (entries.isEmpty()) n else n + 1
             entries += e
             sent += r to plays
