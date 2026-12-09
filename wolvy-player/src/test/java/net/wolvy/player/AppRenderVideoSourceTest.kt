@@ -92,7 +92,7 @@ class AppRenderVideoSourceTest {
     @Test fun sendsWhatTheEndpointExpects() {
         val d = source().fetch(video, sessionId = null)
         assertEquals("POST", seenMethod)
-        assertEquals("/api/app_render_video", seenPath)   // extensionless, never .php
+        assertEquals("/api/app_render_video", seenPath)   // the extensionless address
         assertEquals("android", seenHeaders["X-Wolvy-Platform"])
         assertEquals("com.example.app", seenHeaders["X-Wolvy-App-Id"])
         assertEquals("wolvy-android/9.9.9", seenHeaders["X-Wolvy-SDK"])
