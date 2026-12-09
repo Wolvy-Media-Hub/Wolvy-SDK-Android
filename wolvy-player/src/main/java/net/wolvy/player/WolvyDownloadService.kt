@@ -46,7 +46,15 @@ public class WolvyDownloadService : DownloadService(
 
     private val notifications by lazy { DownloadNotificationHelper(this, CHANNEL_ID) }
 
-    override fun getDownloadManager(): DownloadManager = OfflineMedia.get(this).downloadManager
+    /**
+     * The downloads first: when Android starts this service again after the app's process ended
+     * (a download was running), nothing else has opened them, and without them the downloads
+     * would go on without their CDN headers or the CDN token's refresh.
+     */
+    override fun getDownloadManager(): DownloadManager {
+        WolvyDownloads.get(this)
+        return OfflineMedia.get(this).downloadManager
+    }
 
     /** No scheduler: unfinished downloads go on when the app next opens [WolvyDownloads]. */
     override fun getScheduler(): Scheduler? = null

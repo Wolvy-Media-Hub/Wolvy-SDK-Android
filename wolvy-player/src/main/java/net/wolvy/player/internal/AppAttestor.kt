@@ -110,7 +110,8 @@ internal class AppAttestor(
         fun classicToken(nonce: String): String
     }
 
-    class IntegrityFailure(val code: Int, val retryable: Boolean, message: String?) : Exception(message)
+    /** [interrupted]: the thread was interrupted (a player released meanwhile), so there is no outcome. */
+    class IntegrityFailure(val code: Int, val retryable: Boolean, message: String?, val interrupted: Boolean = false) : Exception(message)
 
     companion object {
         private const val TAG = "WolvyPlayer"
@@ -154,8 +155,14 @@ internal class AppAttestor(
             return try {
                 attest(accountId, e).also { e.key = it; e.lastRefusal = null }
             } catch (u: Unproven) {
-                Log.i(TAG, "app protection: playing unproven (${u.reason})")
                 e.key = null
+                // An interrupted proof (the player that asked was released) says nothing about
+                // the app: no wait, so the next caller proves it at once.
+                if (u.interrupted || Thread.currentThread().isInterrupted) {
+                    Log.i(TAG, "app protection: proof interrupted (${u.reason})")
+                    return null
+                }
+                Log.i(TAG, "app protection: playing unproven (${u.reason})")
                 e.waitUntil = now + u.againAfter
                 null
             }
@@ -176,7 +183,7 @@ internal class AppAttestor(
         }
     }
 
-    private class Unproven(val reason: String, val againAfter: Long) : Exception(reason)
+    private class Unproven(val reason: String, val againAfter: Long, val interrupted: Boolean = false) : Exception(reason)
 
     private fun headers() = mapOf("X-Wolvy-Platform" to "android", "X-Wolvy-App-Id" to appId, "X-Wolvy-SDK" to sdk)
 
@@ -213,8 +220,8 @@ internal class AppAttestor(
             val keyId = j.optString("key_id")
             val expires = j.optLong("expires_at", 0)
             val ttl = j.optLong("ttl", 0)
-            // Only a key id for this device key, and no secret in the answer: anything else (an
-            // older server) plays unproven.
+            // Only a key id for this device key, and no secret in the answer: anything else plays
+            // unproven.
             if (j.has("key") || ttl <= 0 || !validKeyId(keyId, deviceKey, expires)) {
                 throw Unproven("unexpected app key answer", AGAIN_FAILED)
             }
@@ -229,7 +236,9 @@ internal class AppAttestor(
                 j.optString("message").ifEmpty { "This app couldn't verify itself." }, code,
             )
         }
-        throw Unproven("app_attest: $code", if (code == "attestation_failed") AGAIN_NETWORK else AGAIN_REFUSED)
+        // Busy or failing for a moment (429, 5xx), as for the challenge: try again soon.
+        val brief = code == "attestation_failed" || at.status == 429 || at.status >= 500
+        throw Unproven("app_attest: $code", if (brief) AGAIN_NETWORK else AGAIN_REFUSED)
     }
 
     /** Google asks for retries on transient errors: up to [ATTEMPTS], waiting 1 s, then 2 s. */
@@ -239,10 +248,16 @@ internal class AppAttestor(
             try {
                 return tokens.classicToken(nonce)
             } catch (e: IntegrityFailure) {
+                if (e.interrupted) throw Unproven("Play Integrity interrupted", 0, interrupted = true)
                 if (!e.retryable || attempt == ATTEMPTS) {
                     throw Unproven("Play Integrity ${e.code}", if (e.retryable) AGAIN_NETWORK else AGAIN_FAILED)
                 }
-                sleep(wait)
+                try {
+                    sleep(wait)
+                } catch (i: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw Unproven("Play Integrity interrupted", 0, interrupted = true)
+                }
                 wait *= 2
             }
         }
@@ -283,7 +298,7 @@ internal class PlayIntegrityTokens(context: Context) : AppAttestor.IntegrityToke
             throw AppAttestor.IntegrityFailure(0, true, "timeout")
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw AppAttestor.IntegrityFailure(0, false, "interrupted")
+            throw AppAttestor.IntegrityFailure(0, false, "interrupted", interrupted = true)
         }
     }
 }

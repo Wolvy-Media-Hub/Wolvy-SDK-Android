@@ -160,7 +160,8 @@ internal class OfflineMedia private constructor(context: Context) {
 
     /**
      * Seconds the stored licence still plays, as the phone's DRM module counts them (the
-     * smaller of licence and playback time), or null when the module can't say. No network.
+     * smaller of licence and playback time), or null when the module can't say. A count the
+     * module leaves out is not taken as zero. No network.
      */
     fun secondsLeft(keySetId: ByteArray): Long? {
         val helper = OfflineLicenseHelper.newWidevineInstance(
@@ -169,7 +170,7 @@ internal class OfflineMedia private constructor(context: Context) {
         )
         return try {
             val left = helper.getLicenseDurationRemainingSec(keySetId)
-            minOf(left.first ?: 0L, left.second ?: 0L).coerceAtLeast(0L)
+            OfflineRules.secondsLeft(left.first, left.second, C.TIME_UNSET)
         } catch (e: Exception) {
             Log.i(TAG, "offline licence unreadable: ${e.javaClass.simpleName}")
             null
@@ -179,8 +180,8 @@ internal class OfflineMedia private constructor(context: Context) {
     }
 
     /**
-     * Removes a stored licence from this phone only (Android 10+). The device slot is freed by the
-     * report to Wolvy (see WolvyDownloads.report).
+     * Removes a stored licence from this phone only (Android 10+). The viewer's device is freed on
+     * Wolvy by the report (see WolvyDownloads.report).
      */
     fun removeLicence(keySetId: ByteArray) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return

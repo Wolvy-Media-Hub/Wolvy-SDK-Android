@@ -8,7 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Offline downloads: renditions, renewal, the signed report (against the server's PHP) and token claims. */
+/** Offline downloads: renditions, renewal, the signed report (against Wolvy's server) and token claims. */
 class OfflineRulesTest {
 
     @Test fun tiersMatchThePackager() {
@@ -53,6 +53,17 @@ class OfflineRulesTest {
         assertFalse(OfflineRules.renewDue(licensedAt = 1000, seconds = 0, now = 999_999))
     }
 
+    @Test fun aLicenceCountTheDrmModuleLeavesOutIsUnknownNotZero() {
+        val unset = androidx.media3.common.C.TIME_UNSET
+        assertEquals(50L, OfflineRules.secondsLeft(50, 100, unset))
+        assertEquals(100L, OfflineRules.secondsLeft(unset, 100, unset))   // one count only: that one
+        assertEquals(30L, OfflineRules.secondsLeft(30, unset, unset))
+        assertNull(OfflineRules.secondsLeft(unset, unset, unset))         // neither: the clock decides
+        assertNull(OfflineRules.secondsLeft(null, null, unset))
+        assertEquals(0L, OfflineRules.secondsLeft(0, 100, unset))         // ended
+        assertEquals(0L, OfflineRules.secondsLeft(-5, 100, unset))
+    }
+
     // Vectors from Wolvy's server: the report key for (32 × "k", download 12, account 33, "vidAbc",
     // "student-7"), the sync message and its HMAC-SHA256.
     private val reportKey = "eb711934de8e1e829a6557222019b07c5a53f4738aab7b607d664ed991a865ca"
@@ -89,6 +100,17 @@ class OfflineRulesTest {
         assertTrue(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 30.0))))
         assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", false))))
         assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 0))))
+        // Wolvy's rule: true, or a whole number of days from 1 to 30. Anything else is no right.
+        assertTrue(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 1))))
+        assertTrue(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 30))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 31))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 45))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 7.5))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", -3))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", 1L shl 40))))
+        assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("dl", "7"))))
+        assertFalse(TokenClaims.allowsDownload("eyJkbCI6MS4wZTN9.c2ln"))          // {"dl":1.0e3}
+        assertTrue(TokenClaims.allowsDownload("eyJkbCI6Ny4wfQ.c2ln"))             // {"dl":7.0}, a whole number
         assertFalse(TokenClaims.allowsDownload(viewerToken(JSONObject().put("viewer", "s7"))))
         assertFalse(TokenClaims.allowsDownload("not a token"))
         assertFalse(TokenClaims.allowsDownload(""))
@@ -148,6 +170,23 @@ class OfflineRulesTest {
         assertTrue(OfflineRecord.decode("""{"version":1,"downloads":[{"video_id":"x"}]}""").isEmpty())
         assertNotNull(OfflinePlay.fromJson(JSONObject().put("id", "p")))
         assertNull(OfflinePlay.fromJson(JSONObject()))
+    }
+
+    @Test fun aFailedDownloadsDeletionIsKeptUntilItIsReported() {
+        // Wolvy opened the download but the phone never got its media (the licence failed): the
+        // deleted record has no manifest, and must survive a restart so its report frees the
+        // viewer's device.
+        val failed = OfflineRecord(
+            "vidAbc", 33, "vt", 12, reportKey, 0, 0, 0, "HD", 0, "", emptyList(), null, emptyList(), null, null, null,
+            JSONObject(), OfflineRecord.STATUS_DELETED, "failed", mutableListOf(), mutableListOf(), 1765180000,
+        )
+        val back = OfflineRecord.decode(OfflineRecord.encode(listOf(failed))).single()
+        assertEquals(12L, back.downloadId)
+        assertEquals(OfflineRecord.STATUS_DELETED, back.status)
+        assertEquals("", back.manifestUri)
+        // An active record still needs its manifest.
+        val active = JSONObject(OfflineRecord.encode(listOf(record()))).getJSONArray("downloads").getJSONObject(0).put("manifest_uri", "")
+        assertTrue(OfflineRecord.decode(JSONObject().put("version", 1).put("downloads", org.json.JSONArray().put(active)).toString()).isEmpty())
     }
 
     // ---- a download plays for its own viewer only ----

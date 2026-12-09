@@ -95,7 +95,10 @@ internal class OfflineRecord(
         fun fromJson(o: JSONObject): OfflineRecord? {
             val videoId = o.str("video_id") ?: return null
             val reportKey = o.str("report_key") ?: return null
-            val manifest = o.str("manifest_uri") ?: return null
+            val status = o.str("status") ?: STATUS_ACTIVE
+            // A deleted record of a download that never got its media has no manifest: it is
+            // kept, as its report frees the viewer's device on Wolvy.
+            val manifest = o.str("manifest_uri") ?: if (status == STATUS_DELETED) "" else return null
             val keys = o.optJSONArray("stream_keys") ?: JSONArray()
             val drm = o.optJSONArray("drm") ?: JSONArray()
             val plays = o.optJSONArray("plays") ?: JSONArray()
@@ -125,7 +128,7 @@ internal class OfflineRecord(
                 cdnExp = if (o.isNull("cdn_exp") || !o.has("cdn_exp")) null else o.optLong("cdn_exp"),
                 sessionId = o.str("session_id"),
                 meta = o.optJSONObject("meta") ?: JSONObject(),
-                status = o.str("status") ?: STATUS_ACTIVE,
+                status = status,
                 reason = o.str("reason"),
                 plays = (0 until plays.length()).mapNotNull { i -> plays.optJSONObject(i)?.let { OfflinePlay.fromJson(it) } }.toMutableList(),
                 captionLanguages = (0 until captions.length()).mapNotNull { i -> captions.optString(i).ifEmpty { null } }.toMutableList(),

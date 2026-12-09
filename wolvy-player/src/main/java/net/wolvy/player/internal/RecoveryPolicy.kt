@@ -1,7 +1,7 @@
 package net.wolvy.player.internal
 
 /**
- * What to do when playback fails, ported from Wolvy Player (PlayerScreen.tsx onVideoError):
+ * What to do when playback fails, ported from Wolvy Player:
  *
  * 1. A DRM error while the licence token is still fresh, the first time: cap to SD and retry,
  *    with no reload. On a software-DRM device the licence holds the SD key but not the HD ones.
@@ -49,6 +49,14 @@ internal class RecoveryPolicy(private val maxReloads: Int = 3) {
     fun reset() { reloads = 0; reloadBase = 0.0 }
 
     companion object {
+        /**
+         * Whether a DRM error ends playback at once: App-Only is on and the device has software
+         * DRM, so the licence server refuses its keys by design. A proven app ([attested]) is
+         * exempt from App-Only: its DRM errors recover like any other.
+         */
+        fun appOnlyRefuses(isDrm: Boolean, appOnly: Boolean, softwareDrm: Boolean, attested: Boolean): Boolean =
+            isDrm && appOnly && softwareDrm && !attested
+
         /** A licence token is "fresh" until 30 s before it ends (at least 30 s), as in Wolvy Player. */
         fun tokenFresh(issuedAtMs: Long, ttlSeconds: Int, nowMs: Long): Boolean {
             if (issuedAtMs <= 0) return false

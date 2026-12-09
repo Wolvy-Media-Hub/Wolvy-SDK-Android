@@ -7,8 +7,7 @@ import kotlin.math.roundToLong
 
 /**
  * Seconds actually played, each counted once: the same rule and the same numbers as the web
- * player (Wolvy-Worker-Script worker.js, progress()/tick()), so a course that completes at 90 %
- * on the web completes at 90 % in an app.
+ * player, so a course that completes at 90 % on the web completes at 90 % in an app.
  *
  * Call [tick] about every 250 ms with the position; a forward step of at most 2 s marks every
  * second in between, anything else (a seek, a jump back) marks only the second played now.

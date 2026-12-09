@@ -41,6 +41,15 @@ internal object OfflineRules {
         seconds > 0 && now - licensedAt >= seconds / 2
 
     /**
+     * Seconds a stored licence still plays, from the DRM module's two counts (licence time and
+     * playback time; [unset] for a count the module leaves out): the smaller of the counts it
+     * gives, never below zero, or null when it gives neither (the phone's clock then decides). A
+     * count left out is unknown, not zero: the module itself still refuses an ended licence.
+     */
+    fun secondsLeft(licence: Long?, playback: Long?, unset: Long): Long? =
+        listOfNotNull(licence, playback).filter { it != unset }.minOrNull()?.coerceAtLeast(0L)
+
+    /**
      * The text a sync entry's signature covers, exactly as the server builds it:
      * `<download_id>|<0 or 1>|<id>,<started_at>,<seconds>,<position>;…`, plays in the order sent.
      */
@@ -115,17 +124,21 @@ internal object TokenClaims {
     }
 
     /**
-     * Whether a viewer token allows downloads (claim `dl`: true, or a number of days). A renewal
-     * with a token without it would revoke the download, so the SDK never sends one.
+     * Whether a viewer token allows downloads, by Wolvy's rule: claim `dl` is `true` or a whole
+     * number of days from 1 to 30. Anything else is no download right, as on the server: a
+     * renewal with such a token would revoke the download, so the SDK never sends one.
      */
     fun allowsDownload(viewerToken: String): Boolean {
         val dl = payload(viewerToken)?.opt("dl") ?: return false
         return when (dl) {
             is Boolean -> dl
-            is Number -> dl.toDouble() >= 1
+            is Number -> dl.toDouble().let { d -> d.isFinite() && d == Math.floor(d) && d >= 1 && d <= MAX_DOWNLOAD_DAYS }
             else -> false
         }
     }
+
+    /** The most days a viewer token's `dl` may give. */
+    private const val MAX_DOWNLOAD_DAYS = 30.0
 
     /**
      * The viewer a viewer token names (claim `vid`), as text the way Wolvy's server reads it (a

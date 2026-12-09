@@ -162,8 +162,8 @@ public class PlaybackData internal constructor(
         }
 
         /**
-         * Reads an answer of the playback endpoint (`app_render_video`, or `mobile_render_video`
-         * for Wolvy Player). [apiBase] is where the licence proxy lives.
+         * Reads an answer of the playback endpoint (`app_render_video`). [apiBase] is where the
+         * licence proxy lives.
          *
          * @throws WolvyError when a required field is missing.
          */

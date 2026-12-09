@@ -25,6 +25,7 @@ import net.wolvy.player.internal.CdnHttpDataSource
 import net.wolvy.player.internal.Cue
 import net.wolvy.player.internal.ErrorKind
 import net.wolvy.player.internal.Limits
+import net.wolvy.player.internal.OfflinePlayCounter
 import net.wolvy.player.internal.PlaybackFetcher
 import net.wolvy.player.internal.ProgressTracker
 import net.wolvy.player.internal.QualityPolicy
@@ -125,8 +126,7 @@ public class WolvyPlayer @JvmOverloads constructor(
     private var local: WolvyDownloads.LocalCopy? = null
     private var downloads: WolvyDownloads? = null
     private var localRetried = false
-    private var localPlayId: String? = null
-    private var localPlaySavedAt = 0L
+    private val localPlay = OfflinePlayCounter()
 
     init {
         exo.addListener(object : Player.Listener {
@@ -179,7 +179,8 @@ public class WolvyPlayer @JvmOverloads constructor(
      *
      * When the video is downloaded ([WolvyDownloads]), the local copy plays, online or not; a
      * licence that ended is renewed first when the phone is online (with [video]'s token if it
-     * allows downloads). [preferDownload] false streams instead.
+     * allows downloads), and when Wolvy will not renew it the video streams with [video]'s token.
+     * [preferDownload] false streams instead.
      */
     @JvmOverloads
     public fun load(video: WolvyVideo, autoplay: Boolean = true, preferDownload: Boolean = true) {
@@ -222,16 +223,16 @@ public class WolvyPlayer @JvmOverloads constructor(
                 when (found) {
                     is WolvyDownloads.Local.Play -> playLocal(found.copy, startMs = 0)
                     is WolvyDownloads.Local.Failed -> fail(found.error)
-                    null -> stream(gen)
+                    WolvyDownloads.Local.Stream, null -> stream(gen)
                 }
             }
         }
     }
 
-    private fun stream(gen: Int) {
+    private fun stream(gen: Int, startMs: Long = 0) {
         fetch(gen, sessionId = null) { d ->
             apply(d)
-            prepare(startMs = 0)
+            prepare(startMs)
         }
     }
 
@@ -367,8 +368,9 @@ public class WolvyPlayer @JvmOverloads constructor(
         Log.w(TAG, "playback error ${error.errorCodeName}; drm=$isDrm")
         if (local != null) return onLocalError(isDrm, cause)
 
-        // App-Only on a software-DRM device: the licence server refuses by design. No retries.
-        if (isDrm && d.appOnly && softwareDrm) {
+        // App-Only on a software-DRM device, unproven app: the licence server refuses by design.
+        // No retries. A proven app is exempt and recovers as usual.
+        if (RecoveryPolicy.appOnlyRefuses(isDrm, d.appOnly, softwareDrm, d.attested)) {
             return fail(WolvyError(WolvyError.Code.DEVICE_NOT_SUPPORTED,
                 "This video needs a device with hardware DRM.", "hardware_drm_required", cause))
         }
@@ -426,6 +428,12 @@ public class WolvyPlayer @JvmOverloads constructor(
                 when (r) {
                     is WolvyDownloads.Local.Play -> playLocal(r.copy, pos)
                     is WolvyDownloads.Local.Failed -> fail(r.error)
+                    // Wolvy would not renew the licence: the video streams from the same place.
+                    WolvyDownloads.Local.Stream -> {
+                        closeLocalPlay()
+                        local = null
+                        stream(gen, pos)
+                    }
                     null -> fail(WolvyError(WolvyError.Code.PLAYBACK_ERROR, "The downloaded video could not be played.", "licence_refused", cause))
                 }
             }
@@ -434,23 +442,21 @@ public class WolvyPlayer @JvmOverloads constructor(
 
     // ---- offline plays: analytics ----------------------------------------------------------
 
-    /** While a local copy plays: one play, saved every 15 s, reported to Wolvy when it ends. */
-    private fun trackLocalPlay(playing: Boolean) {
+    /**
+     * While a local copy plays: one play, saved every 15 s, reported to Wolvy when it ends. Its
+     * seconds count from when that play started (a replay after the end is a new play).
+     */
+    private fun trackLocalPlay(t: Double, d: Double, playing: Boolean) {
         val copy = local ?: return
         val dl = downloads ?: return
-        val id = localPlayId ?: if (playing) dl.playStarted(copy.videoId).also { localPlayId = it } else return
-        val t = SystemClock.elapsedRealtime()
-        if (t - localPlaySavedAt >= 15_000) {
-            localPlaySavedAt = t
-            dl.playProgress(copy.videoId, id, progress.seconds, currentTime.toInt(), ended = false)
-        }
+        val save = localPlay.tick(t, d, playing, SystemClock.elapsedRealtime()) { dl.playStarted(copy.videoId) } ?: return
+        dl.playProgress(copy.videoId, save.playId, save.seconds, save.position, ended = false)
     }
 
     private fun closeLocalPlay() {
-        val id = localPlayId ?: return
-        localPlayId = null
+        val save = localPlay.close(currentTime) ?: return
         val copy = local ?: return
-        downloads?.playProgress(copy.videoId, id, progress.seconds, currentTime.toInt(), ended = true)
+        downloads?.playProgress(copy.videoId, save.playId, save.seconds, save.position, ended = true)
     }
 
     private fun fail(e: WolvyError) {
@@ -510,7 +516,7 @@ public class WolvyPlayer @JvmOverloads constructor(
         val playing = exo.isPlaying
         progress.tick(t, d, playing)
         recovery.onPosition(t)
-        trackLocalPlay(playing)
+        trackLocalPlay(t, d, playing)
         if (playing) emit { it.onTimeUpdate(t, d) }
         emitProgress(force = false)
         updateCue(t)

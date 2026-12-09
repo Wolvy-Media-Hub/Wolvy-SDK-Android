@@ -100,6 +100,12 @@ public class AppRenderVideoSource internal constructor(
         WolvyError(WolvyError.Code.PLAYBACK_ERROR, "This app couldn't verify itself. Downloads need a verified app.", "attestation_required")
 
     /**
+     * Wolvy's clock minus the phone's, in seconds, from the app key for [accountId] (proving the
+     * app if needed); null when the app is not proven for it.
+     */
+    internal fun clockOffset(accountId: Long): Long? = attestor?.keyFor(accountId)?.clockOffset
+
+    /**
      * Sends the offline report ([json], the exact body) of [accountId]'s downloads to
      * `app_offline_sync`, signed with this install's device key. Proven apps only.
      */
