@@ -39,7 +39,7 @@ player.release()
 
 ### Short viewer tokens (recommended)
 
-A viewer token is good for any video of your account until it expires, so keep it short (for example 10 minutes) and give the player a way to get a fresh one from your server:
+A viewer token is for the one video it names, and is good until it expires. Keep it short (for example 10 minutes) and give the player a way to get a fresh one from your server:
 
 ```kotlin
 val video = WolvyVideo(videoId, accountId, tokenFromYourServer) { v ->
@@ -60,7 +60,7 @@ Create, call and release the player on the main thread.
 |---|---|
 | Screen protection | `WolvyPlayerView` sets `FLAG_SECURE` on the window it is shown in (the Activity's, or that of a Dialog, bottom sheet, popup or React Native `<Modal>` holding it) and nothing plays until that is confirmed; when the view moves to another window it protects that one. **The flag belongs to the whole window:** while the player is on screen, screenshots and recordings of that window are black. If the flag cannot be set, the player refuses (`playback_error`, reason `screen_protection_unavailable`; `retry()` checks the window again). The video surface is a secure `SurfaceView` |
 | Quality | Phones with hardware DRM (Widevine L1) get every quality. Phones with software DRM (L2, L3) are offered 480p and below from the start. **Wolvy's licence server decides this:** it never sends the HD keys to software DRM; the SDK only avoids asking for keys it will not get |
-| App-Only | When the account has App-Only on, a software-DRM phone gets no keys at all: `device_not_supported` (reason `hardware_drm_required`) |
+| App-Only | When the account has App-Only on, a software-DRM phone gets no keys at all, unless the app is proven ([App protection](#app-protection)): `device_not_supported` (reason `hardware_drm_required`) |
 | Recovery | A DRM error steps down to SD once. A stale licence token, a network drop or an expired CDN token: fresh playback data for the same session, then playback resumes at the same position, up to 3 times (counted again after a minute of good playback) |
 | Analytics | Every media request carries the playback session id, so watch time and usage appear in your dashboard as for the web player |
 | Watermark | The verified viewer id from the token, static or moving, inside the picture, as set in the dashboard |
@@ -116,19 +116,19 @@ player.load(WolvyVideo(videoId, accountId, anyToken))
 
 | | |
 |---|---|
-| `download(video, maxHeight = 720)` | The tallest rendition at or under `maxHeight` (480 at most on software DRM) and its audio and captions. The licence is fetched first, so a refusal costs no bandwidth. Calling it again continues a stopped download or renews a due licence |
-| `pause(videoId)`, `resume(videoId)` | |
-| `remove(videoId)`, `removeAll()` | Deletes the files and the licence, and tells Wolvy (now or when next online), which frees the viewer's device. Call `removeAll()` on sign-out |
+| `download(video, maxHeight = 720)` | The tallest rendition at or under `maxHeight` (480 at most on software DRM) and its audio and captions. The licence is asked for first, so a refused download uses no bandwidth. Calling it again continues a stopped download or renews a due licence |
+| `pause(videoId)`, `resume(videoId)` | `pause` also holds a download that is still being prepared. `resume` continues a paused download and starts a failed one again |
+| `remove(videoId)`, `removeAll()` | Deletes the files and the licence, and tells Wolvy (now or when next online), which frees the viewer's device. On Android 9 and earlier the phone cannot delete a stored licence: it stays unused, with nothing to play, until it ends. An id with no download sends no event. Call `removeAll()` on sign-out |
 | `tokenProvider`, `clearTokenProviders()` | The provider of fresh tokens for renewals (a video's own `tokenProvider`, given to `download`, comes first). `clearTokenProviders()` forgets them all: call it when the code that registered the providers goes away (a Flutter engine detaches, a React Native bundle reloads) |
-| `list()`, `get(videoId)` | `WolvyDownload`: `state` (`queued`, `downloading`, `paused`, `downloaded`, `expired`, `revoked`, `failed`), `percent`, `bytes`, `height`, `expiresAt`, `error` |
+| `list()`, `get(videoId)` | `list()` is newest first. `WolvyDownload`: `state` (`queued`, `downloading`, `paused`, `downloaded`, `expired`, `revoked`, `failed`), `percent`, `bytes`, `height`, `expiresAt`, `error` |
 | `sync()` | Sends offline plays, deletes revoked downloads and renews due licences. The SDK also does it at start, when the network comes back and after each play |
 | Events (`WolvyDownloadListener`) | `onDownloadProgress`, `onDownloadState`, `onDownloadFailed(download, error)`, `onDownloadRemoved(videoId)` |
 | Playing | `player.load(video)` plays the local copy when it is downloaded and `video`'s token is for the same viewer, with or without a connection; `load(video, preferDownload = false)` streams |
 
-- **Licence time** counts from the download (or the last renewal), played or not. While the phone is online, the SDK renews it by itself with a token that allows downloads: the one kept with the download while it is valid, the one the video is played with, or `tokenProvider`'s. An active viewer never sees an expiry; a phone that stays offline past the end gets `download_expired` until it is online again.
+- **Licence time** counts from the download (or the last renewal), played or not. While the phone is online, the SDK renews it by itself with a token that allows downloads: the one kept with the download while it is valid, the one the video is played with, or `tokenProvider`'s. An active viewer never sees an expiry; a phone that stays offline past the end gets `download_expired` until it is online again. Online, when Wolvy will not renew it (no token that allows downloads, for example), the video streams with the token passed to `load`, and fails only if streaming is refused too.
 - **Revocation:** when you remove a viewer's downloads (dashboard, or `DELETE /v1/viewers/{viewer_id}/downloads`), or the viewer may no longer download, the SDK finds it the next time the phone is online (it asks at start, when the network comes back and after each play) and deletes the files (`revoked`). A phone that never comes online keeps playing until its licence ends: that is the limit of offline DRM everywhere.
 - **Analytics:** a download is not a view. Plays of a downloaded video are kept on the phone and sent when it is online.
-- **Failure reasons:** `offline_not_allowed`, `download_not_allowed`, `device_limit`, `attestation_required`, `download_not_supported`, `download_revoked`, `hardware_drm_required`, `licence_refused`, `storage_full`, `network`.
+- **Failure reasons:** `offline_not_allowed`, `download_not_allowed`, `device_limit`, `attestation_required`, `viewer_token_required`, `download_not_supported`, `download_revoked`, `download_not_found`, `video_not_found`, `download_expired`, `hardware_drm_required`, `licence_refused`, `storage_full`, `network`, and the server's playback reasons (`app_not_allowed`, `update_required`…).
 
 ## API
 

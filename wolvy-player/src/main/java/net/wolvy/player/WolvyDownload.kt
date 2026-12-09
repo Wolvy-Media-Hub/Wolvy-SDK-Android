@@ -38,7 +38,8 @@ public enum class DownloadState(public val value: String) {
     EXPIRED("expired"),
     /**
      * The account removed it, or the viewer may no longer download it: the files and licence are
-     * deleted. Call [WolvyDownloads.remove] to take it off the list.
+     * deleted (the licence on Android 10 and later). Call [WolvyDownloads.remove] to take it off
+     * the list.
      */
     REVOKED("revoked"),
     /** It stopped; [WolvyDownload.error] says why. [WolvyDownloads.download] again tries again. */
@@ -52,6 +53,7 @@ public enum class DownloadState(public val value: String) {
  * the account, or its plan is not Multi-DRM), `download_not_allowed` (the viewer token has no
  * `allow_download`), `device_limit` (the viewer has downloads on too many other devices),
  * `attestation_required` (only proven apps can download: set up app protection),
+ * `viewer_token_required` (no token that allows downloads for a renewal or a restart),
  * `download_not_supported`, `download_revoked`, `download_not_found`, `video_not_found`; from the
  * phone, `hardware_drm_required` (software DRM, and the account doesn't allow it), `licence_refused`,
  * `storage_full`, `network`.
@@ -66,6 +68,6 @@ public interface WolvyDownloadListener {
     /** It failed or was revoked; [download] has the new state. */
     public fun onDownloadFailed(download: WolvyDownload, error: WolvyError) {}
 
-    /** [WolvyDownloads.remove] finished: the files and the licence are gone. */
+    /** [WolvyDownloads.remove] finished: the files are gone, and the licence on Android 10 and later. */
     public fun onDownloadRemoved(videoId: String) {}
 }

@@ -235,7 +235,8 @@ public class WolvyDownloads private constructor(context: Context) {
     /**
      * Downloads [video] (or continues it, or renews its licence when it is due). Picks the
      * tallest rendition at or under [maxHeight] (720 by default; 480 at most on a software-DRM
-     * phone) and its audio. The licence comes first, so a refusal costs no bandwidth.
+     * phone) and its audio. The licence is asked for first, so a refused download uses no
+     * bandwidth.
      *
      * The viewer token must allow downloads (`allow_download`). Progress and the outcome arrive
      * as [WolvyDownloadListener] events.
@@ -439,7 +440,7 @@ public class WolvyDownloads private constructor(context: Context) {
                 ?: throw WolvyError(WolvyError.Code.PLAYBACK_ERROR, "This video has no Widevine data.", "download_not_supported")
             val format = rep.format.buildUpon().setDrmInitData(init).build()
 
-            // The licence first: a refusal costs no bandwidth.
+            // The licence first: a refused download uses no bandwidth.
             val keySetId = licence(asked.data, format)
 
             val t = now()
