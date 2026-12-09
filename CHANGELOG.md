@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.0.1
+
+Fixes; no change to the API.
+
+- **App protection.** Releasing a player while the app is being proven (the phone rotates, the viewer leaves the screen) no longer leaves the app unproven for five minutes.
+- When Wolvy is busy while the app proves itself (HTTP 429 or 5xx), the SDK tries again after 30 seconds instead of ten minutes.
+- A proven app on a phone with software DRM and App-Only on now recovers from DRM errors as usual, instead of stopping with `hardware_drm_required`.
+- **Offline downloads.** A download that Android resumes after the app's process ended now gets its CDN headers, so it no longer fails.
+- A download started while the app is in the background, when Android does not let the SDK start the download service, now runs in the app's process instead of staying queued.
+- `dl` in the viewer token counts only as `true` or a whole number of days from 1 to 30, as Wolvy checks it. Any other value is no download right, so the SDK no longer sends a renewal that Wolvy would answer by revoking the download.
+- The report of offline plays and deletions goes on with your other accounts when one account's report fails, stays under the size Wolvy accepts, and dates plays on Wolvy's clock, so a phone whose clock is wrong no longer loses them.
+- Each play of a downloaded video counts its own seconds: playing again after the end no longer reports the first play's seconds a second time.
+- Online, a downloaded video whose licence ended and that Wolvy will not renew (for example, no token that allows downloads) streams with the token passed to `load`. The player fails only if streaming is refused too, with that error. Offline it still fails with `download_expired`.
+- A download that failed after Wolvy opened it is still reported as deleted after an app restart, so the viewer's device is freed.
+- The first state event of a new download is `queued` (or `paused`), not `failed`. `pause()` while a download is being prepared now holds it. Download, remove and download again in quick succession now keeps the second download.
+- A refused licence on a software-DRM phone is `licence_refused`, not `hardware_drm_required`.
+- `download()` on a downloaded video always sends a state event, also when its renewal fails.
+- A licence time that the phone's DRM module does not report is no longer read as expired.
+- As on iOS: `resume()` of a failed download starts it again, `remove()` of an id with no download sends no event, and `list()` is newest first, downloads still being prepared included.
+
 ## 1.0.0
 
 - **The first stable release.** From here the public API follows semantic versioning: nothing breaks before 2.0.0.
